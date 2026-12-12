@@ -79,3 +79,86 @@ pub async fn handle_request(pool: &SqlitePool, req: &Value) -> Option<Value> {
         Err((code, msg)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn test_pool() -> SqlitePool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("bellek veritabani acilamadi")
+    }
+
+    #[tokio::test]
+    async fn id_olmayan_istek_yanit_uretmez() {
+        let pool = test_pool().await;
+        let notif = json!({"jsonrpc": "2.0", "method": "initialize"});
+        assert!(handle_request(&pool, &notif).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn initialize_protokol_bilgisini_ve_id_yi_dondurur() {
+        let pool = test_pool().await;
+        let resp = handle_request(&pool, &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
+            .await
+            .unwrap();
+        assert_eq!(resp["jsonrpc"], "2.0");
+        assert_eq!(resp["id"], 1);
+        assert_eq!(resp["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(resp["result"]["serverInfo"]["name"], "lara");
+    }
+
+    #[tokio::test]
+    async fn ping_bos_sonuc_dondurur() {
+        let pool = test_pool().await;
+        let resp = handle_request(&pool, &json!({"jsonrpc": "2.0", "id": "p", "method": "ping"}))
+            .await
+            .unwrap();
+        assert_eq!(resp["result"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn bilinmeyen_metot_jsonrpc_hatasi_dondurur() {
+        let pool = test_pool().await;
+        let resp = handle_request(&pool, &json!({"jsonrpc": "2.0", "id": 9, "method": "yok/boyle"}))
+            .await
+            .unwrap();
+        assert_eq!(resp["error"]["code"], -32601);
+        assert_eq!(resp["error"]["message"], "Method not found");
+        assert_eq!(resp["id"], 9);
+    }
+
+    #[tokio::test]
+    async fn tools_list_semaya_uygun_tanimlar_dondurur() {
+        let pool = test_pool().await;
+        let resp = handle_request(&pool, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+            .await
+            .unwrap();
+        let tools = resp["result"]["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+        for t in tools {
+            assert!(t["name"].is_string(), "ad eksik: {t}");
+            assert!(t["inputSchema"].is_object(), "sema eksik: {t}");
+        }
+        assert!(tools.iter().any(|t| t["name"] == "get_help"));
+    }
+
+    #[tokio::test]
+    async fn tools_call_metin_icerigi_dondurur() {
+        let pool = test_pool().await;
+        let resp = handle_request(
+            &pool,
+            &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {"name": "get_help", "arguments": {}}}),
+        )
+        .await
+        .unwrap();
+        let content = resp["result"]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "text");
+        assert!(content[0]["text"].as_str().unwrap().contains("Lara"));
+    }
+}
