@@ -854,8 +854,6 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
- "tower",
- "tower-layer",
  "uuid",
  "zip",
 ]

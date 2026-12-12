@@ -1118,24 +1118,32 @@ struct KaydetForm {
     ad_id: Option<String>,
 }
 
+/// Formdan gelen `back` yalnizca site ici yol olabilir: `//host` ve `/\host`
+/// protokol-goreli yonlendirme sayilir, disari cikar.
+fn safe_back(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|b| b.starts_with('/') && !b.starts_with("//") && !b.starts_with("/\\"))
+        .map(str::to_string)
+        .unwrap_or_else(|| "/koleksiyon".to_string())
+}
+
+fn back_with_msg(back: &str, msg: &str) -> String {
+    let sep = if back.contains('?') { '&' } else { '?' };
+    format!("{back}{sep}msg={}", urlencode(msg))
+}
+
 async fn kaydet(State(st): State<AppState>, Form(f): Form<KaydetForm>) -> Response {
     let kind = match f.kind.as_str() {
         "viral" | "carousel" | "rakip" | "reklam" => f.kind.clone(),
         _ => "serbest".to_string(),
     };
-    let back = f
-        .back
-        .as_deref()
-        .map(str::trim)
-        .filter(|b| b.starts_with('/'))
-        .map(str::to_string)
-        .unwrap_or_else(|| "/koleksiyon".to_string());
+    let back = safe_back(f.back.as_deref());
     let note = f.note.as_deref().unwrap_or("").trim().to_string();
 
     if let Some(rid) = f.ref_id
         && saved::exists_for(&st.pool, &kind, rid).await
     {
-        return Redirect::to(&format!("{back}?msg=Zaten koleksiyonda.")).into_response();
+        return Redirect::to(&back_with_msg(&back, "Zaten koleksiyonda.")).into_response();
     }
 
     // Viral için zengin özet payload'u oluştur.
@@ -1185,10 +1193,10 @@ async fn kaydet(State(st): State<AppState>, Form(f): Form<KaydetForm>) -> Respon
     };
 
     match saved::save(&st.pool, &kind, f.ref_id, &payload, &note).await {
-        Ok(_) => Redirect::to(&format!("{back}?msg=Koleksiyona%20kaydedildi.")).into_response(),
+        Ok(_) => Redirect::to(&back_with_msg(&back, "Koleksiyona kaydedildi.")).into_response(),
         Err(e) => {
             db_log("kaydet", &e);
-            Redirect::to(&format!("{back}?msg=Kaydedilemedi.")).into_response()
+            Redirect::to(&back_with_msg(&back, "Kaydedilemedi.")).into_response()
         }
     }
 }
@@ -4546,5 +4554,64 @@ mod tests {
         assert!(err.contains("https"), "{err}");
         assert!(err.contains("http://127.0.0.1:12000"), "{err}");
         assert!(oauth_base_or_msg("http://lara.ornek.com").is_err());
+    }
+
+    #[test]
+    fn safe_back_yalnizca_site_ici_yollari_kabul_eder() {
+        assert_eq!(safe_back(Some("/reklamlar?q=kahve")), "/reklamlar?q=kahve");
+        assert_eq!(safe_back(Some("  /viral  ")), "/viral");
+        assert_eq!(safe_back(Some("//evil.example/x")), "/koleksiyon");
+        assert_eq!(safe_back(Some("/\\evil.example")), "/koleksiyon");
+        assert_eq!(safe_back(Some("https://evil.example")), "/koleksiyon");
+        assert_eq!(safe_back(None), "/koleksiyon");
+    }
+
+    #[test]
+    fn back_with_msg_sorgu_dizesini_bozmaz() {
+        assert_eq!(back_with_msg("/viral", "ok"), "/viral?msg=ok");
+        assert_eq!(back_with_msg("/reklamlar?q=kahve", "ok"), "/reklamlar?q=kahve&msg=ok");
+        assert_eq!(back_with_msg("/a?q=1", "x y"), "/a?q=1&msg=x%20y");
+    }
+
+    #[test]
+    fn truncate_karakter_sayisini_korur() {
+        assert_eq!(truncate("kisa", 10), "kisa");
+        assert_eq!(truncate("abc", 3), "abc");
+        assert_eq!(truncate("şğüöçı", 3), "şğü…");
+    }
+
+    #[test]
+    fn template_label_bilinen_ve_varsayilan() {
+        assert_eq!(template_label("captions_only"), "Sadece Altyazi");
+        assert_eq!(template_label("clean_9x16"), "Temiz 9:16 Dikey Kesim");
+        assert_eq!(template_label("bilinmeyen"), "Hook + Altyazi + CTA");
+    }
+
+    #[test]
+    fn mask_key_durumlari() {
+        assert_eq!(mask_key("", false), "Anahtar kaydedilmedi");
+        assert_eq!(mask_key("  ", false), "Anahtar kaydedilmedi");
+        assert_eq!(mask_key("abcdefgh", true), "Ortam degiskeni kullaniliyor");
+        assert_eq!(mask_key("  abcdefgh  ", false), "Kayitli (****efgh)");
+        assert_eq!(mask_key("ab", false), "Kayitli (****ab)");
+    }
+
+    #[test]
+    fn saved_payload_field_tipleri_okur() {
+        let p = r#"{"title":"Baslik","views":1500,"score":2.9,"flag":true}"#;
+        assert_eq!(saved_payload_field(p, "title"), Some("Baslik".into()));
+        assert_eq!(saved_payload_field(p, "views"), Some("1500".into()));
+        assert_eq!(saved_payload_field(p, "score"), Some("2".into()));
+        assert_eq!(saved_payload_field(p, "flag"), None);
+        assert_eq!(saved_payload_field(p, "yok"), None);
+        assert_eq!(saved_payload_field("bozuk", "title"), None);
+    }
+
+    #[test]
+    fn urlencode_turkce_ve_boslugu_kodlar() {
+        assert_eq!(urlencode("a b"), "a%20b");
+        assert_eq!(urlencode("ş"), "%C5%9F");
+        assert_eq!(urlencode("a_b-c.d"), "a_b-c.d");
+        assert_eq!(urlencode("50%"), "50%25");
     }
 }
