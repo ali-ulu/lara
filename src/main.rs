@@ -3761,6 +3761,7 @@ static EMBEDDED_ASSETS: &[(&str, &[u8], &str)] = &[
     ("lara-editor.jpg", include_bytes!("../assets/lara-editor.jpg"), "image/jpeg"),
     ("lara-main.jpg", include_bytes!("../assets/lara-main.jpg"), "image/jpeg"),
     ("lara-director.jpg", include_bytes!("../assets/lara-director.jpg"), "image/jpeg"),
+    ("michroma.woff2", include_bytes!("../assets/michroma.woff2"), "font/woff2"),
 ];
 
 fn asset_content_type(name: &str) -> &'static str {
@@ -3773,6 +3774,8 @@ fn asset_content_type(name: &str) -> &'static str {
         "image/webp"
     } else if lower.ends_with(".svg") {
         "image/svg+xml"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
     } else {
         "application/octet-stream"
     }
