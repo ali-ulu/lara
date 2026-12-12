@@ -477,6 +477,26 @@ pub async fn tiktok_exchange_code(
     Ok((open_id, token, refresh, expires_in))
 }
 
+/// `me/accounts` yanitindan ilk Instagram Business/Creator hesabini secer.
+/// Sayfada `instagram_business_account` yoksa sonraki sayfaya gecer.
+fn ig_account_from_pages(pages: &Value) -> Option<(String, String)> {
+    pages
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|page| {
+                let ig = page.get("instagram_business_account")?;
+                let id = ig.get("id").and_then(|v| v.as_str())?;
+                let username = ig
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("instagram")
+                    .to_string();
+                Some((id.to_string(), username))
+            })
+        })
+}
+
 pub fn instagram_auth_url(app_id: &str, redirect_uri: &str, state: &str) -> String {
     format!(
         "https://www.facebook.com/v21.0/dialog/oauth?client_id={}&redirect_uri={}&scope=instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement&response_type=code&state={}",
@@ -525,23 +545,7 @@ pub async fn instagram_exchange_code(
         .await
         .map_err(|e| e.to_string())?;
 
-    let (ig_id, username) = pages
-        .get("data")
-        .and_then(|d| d.as_array())
-        .and_then(|arr| {
-            arr.iter().find_map(|page| {
-                page.get("instagram_business_account").and_then(|ig| {
-                    ig.get("id").and_then(|v| v.as_str()).map(|id| {
-                        let username = ig
-                            .get("username")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("instagram")
-                            .to_string();
-                        (id.to_string(), username)
-                    })
-                })
-            })
-        })
+    let (ig_id, username) = ig_account_from_pages(&pages)
         .ok_or_else(|| format!("Bagli Instagram Business/Creator hesabi bulunamadi: {pages}"))?;
 
     // Kisa omurlu token'i 60 gunluk uzun omurlu token ile degistir (ig_exchange_token).
@@ -746,7 +750,8 @@ pub async fn sync_post_metrics(pool: &SqlitePool, post_id: i64) -> Result<String
 
 #[cfg(test)]
 mod tests {
-    use super::{instagram_auth_url, normalize_privacy_level, tiktok_auth_url};
+    use super::{ig_account_from_pages, instagram_auth_url, normalize_privacy_level, tiktok_auth_url};
+    use serde_json::json;
 
     #[test]
     fn privacy_level_gecerli_degerleri_korur_ve_bosluklari_kirpar() {
@@ -783,5 +788,30 @@ mod tests {
         assert!(url.contains("state=s"));
         assert!(url.contains("instagram_content_publish"));
         assert!(url.contains("response_type=code"));
+    }
+
+    #[test]
+    fn ig_hesabi_ilk_uygun_sayfadan_seciliir() {
+        let pages = json!({"data": [
+            {"name": "Sayfa A"},
+            {"name": "Sayfa B", "instagram_business_account": {"id": "17841400000", "username": "lara.studio"}},
+            {"name": "Sayfa C", "instagram_business_account": {"id": "999", "username": "baska"}}
+        ]});
+        assert_eq!(ig_account_from_pages(&pages), Some(("17841400000".to_string(), "lara.studio".to_string())));
+    }
+
+    #[test]
+    fn ig_hesabi_username_yoksa_varsayilan_kullanilir() {
+        let pages = json!({"data": [{"instagram_business_account": {"id": "42"}}]});
+        assert_eq!(ig_account_from_pages(&pages), Some(("42".to_string(), "instagram".to_string())));
+    }
+
+    #[test]
+    fn ig_hesabi_yoksa_none_doner() {
+        assert_eq!(ig_account_from_pages(&json!({"data": [{"name": "Sayfa"}]})), None);
+        assert_eq!(ig_account_from_pages(&json!({"data": []})), None);
+        assert_eq!(ig_account_from_pages(&json!({})), None);
+        assert_eq!(ig_account_from_pages(&json!(null)), None);
+        assert_eq!(ig_account_from_pages(&json!({"data": [{"instagram_business_account": {"username": "x"}}]})), None);
     }
 }

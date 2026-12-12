@@ -63,6 +63,8 @@ async fn main() {
         return;
     }
 
+    warn_missing_media_tools().await;
+
     let app = Router::new()
         .route("/", get(|| async { Redirect::to("/projects") }))
         .route("/projects", get(list_projects))
@@ -2686,12 +2688,50 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-async fn resolve_base_url(pool: &SqlitePool) -> String {
-    if let Some(u) = db::get_setting(pool, "LARA_PUBLIC_URL", "public_base_url").await {
-        return u.trim_end_matches('/').to_string();
+/// Sessiz basarisizliklari onlemek icin eksik medya araclarini acilista bildirir.
+async fn warn_missing_media_tools() {
+    let ffmpeg = tokio::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ffmpeg {
+        eprintln!(
+            "UYARI: ffmpeg/ffprobe bulunamadi; transkript, kurgu ve render calismaz (apt install ffmpeg)."
+        );
     }
+    if carousel::find_chrome().is_none() {
+        eprintln!("UYARI: Chrome/Chromium bulunamadi; carousel PNG uretimi calismaz.");
+    }
+}
+
+async fn resolve_base_url(pool: &SqlitePool) -> String {
+    let public = db::get_setting(pool, "LARA_PUBLIC_URL", "public_base_url").await;
     let addr = std::env::var("LARA_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
-    format!("http://{addr}")
+    base_url_from(public.as_deref(), &addr)
+}
+
+/// OAuth callback adresini kurar. `public_base_url` bossa dinleme adresine duser;
+/// `0.0.0.0` istemcinin erisebilecegi bir adres olmadigi icin `127.0.0.1`'e cevrilir.
+fn base_url_from(public: Option<&str>, addr: &str) -> String {
+    if let Some(p) = public {
+        let t = p.trim().trim_end_matches('/');
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    format!("http://{}", addr.trim().replace("0.0.0.0", "127.0.0.1"))
+}
+
+/// Meta/TikTok yalnizca https callback kabul eder; degilse kullaniciyi ayarlara yonlendir.
+fn oauth_base_or_msg(base: &str) -> Result<String, String> {
+    if base.starts_with("https://") {
+        return Ok(base.to_string());
+    }
+    Err(format!(
+        "OAuth icin Ayarlar'da Genel HTTPS URL girin (su an {base}). Platformlar yalnizca https callback kabul eder."
+    ))
 }
 
 async fn ayarlar_page(State(st): State<AppState>, Query(q): Query<AyarlarQuery>) -> Response {
@@ -2975,7 +3015,11 @@ async fn oauth_tiktok_start(State(st): State<AppState>) -> Response {
         Ok(s) => s,
         Err(e) => return Redirect::to(&format!("/ayarlar?msg={}", urlencode(&format!("OAuth state kaydedilemedi: {e}")))).into_response(),
     };
-    let redir = format!("{}/oauth/tiktok/callback", resolve_base_url(&st.pool).await);
+    let base = match oauth_base_or_msg(&resolve_base_url(&st.pool).await) {
+        Ok(b) => b,
+        Err(msg) => return Redirect::to(&format!("/ayarlar?msg={}", urlencode(&msg))).into_response(),
+    };
+    let redir = format!("{base}/oauth/tiktok/callback");
     Redirect::to(&publish::tiktok_auth_url(&key, &redir, &state)).into_response()
 }
 
@@ -3033,7 +3077,11 @@ async fn oauth_instagram_start(State(st): State<AppState>) -> Response {
         Ok(s) => s,
         Err(e) => return Redirect::to(&format!("/ayarlar?msg={}", urlencode(&format!("OAuth state kaydedilemedi: {e}")))).into_response(),
     };
-    let redir = format!("{}/oauth/instagram/callback", resolve_base_url(&st.pool).await);
+    let base = match oauth_base_or_msg(&resolve_base_url(&st.pool).await) {
+        Ok(b) => b,
+        Err(msg) => return Redirect::to(&format!("/ayarlar?msg={}", urlencode(&msg))).into_response(),
+    };
+    let redir = format!("{base}/oauth/instagram/callback");
     Redirect::to(&publish::instagram_auth_url(&app_id, &redir, &state)).into_response()
 }
 
@@ -3071,7 +3119,17 @@ async fn oauth_instagram_callback(
             .execute(&st.pool)
             .await;
             match result {
-                Ok(_) => Redirect::to("/ayarlar?msg=Instagram%20hesabi%20baglandi").into_response(),
+                Ok(_) => {
+                    let msg = if expires_in < 86_400 {
+                        format!(
+                            "Instagram hesabi baglandi ama yalnizca kisa omurlu token alinabildi (~{} dk). 1 saat sonra yeniden baglanmaniz gerekir.",
+                            expires_in / 60
+                        )
+                    } else {
+                        "Instagram hesabi baglandi".to_string()
+                    };
+                    Redirect::to(&format!("/ayarlar?msg={}", urlencode(&msg))).into_response()
+                }
                 Err(e) => {
                     db_log("instagram hesap kaydi", &e);
                     Redirect::to(&format!("/ayarlar?msg={}", urlencode(&format!("Hesap kaydedilemedi: {e}")))).into_response()
@@ -4465,5 +4523,28 @@ mod tests {
         let help_txt = help["result"]["content"][0]["text"].as_str().unwrap();
         assert!(help_txt.contains("score_script"));
         assert!(help_txt.contains("clip_long_video"));
+    }
+
+    #[test]
+    fn base_url_public_ayarini_kirpar_ve_onceler() {
+        assert_eq!(base_url_from(Some("https://lara.ornek.com/"), "0.0.0.0:12000"), "https://lara.ornek.com");
+        assert_eq!(base_url_from(Some("  https://a.dev//  "), "127.0.0.1:7878"), "https://a.dev");
+    }
+
+    #[test]
+    fn base_url_bos_public_ayarinda_dinleme_adresine_duser() {
+        assert_eq!(base_url_from(None, "0.0.0.0:12000"), "http://127.0.0.1:12000");
+        assert_eq!(base_url_from(Some("   "), "0.0.0.0:12000"), "http://127.0.0.1:12000");
+        assert_eq!(base_url_from(None, " 10.0.0.5:8080 "), "http://10.0.0.5:8080");
+        assert_eq!(base_url_from(None, "127.0.0.1:7878"), "http://127.0.0.1:7878");
+    }
+
+    #[test]
+    fn oauth_https_disi_tabani_reddeder() {
+        assert_eq!(oauth_base_or_msg("https://lara.ornek.com").unwrap(), "https://lara.ornek.com");
+        let err = oauth_base_or_msg("http://127.0.0.1:12000").unwrap_err();
+        assert!(err.contains("https"), "{err}");
+        assert!(err.contains("http://127.0.0.1:12000"), "{err}");
+        assert!(oauth_base_or_msg("http://lara.ornek.com").is_err());
     }
 }
