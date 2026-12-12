@@ -743,3 +743,45 @@ pub async fn sync_post_metrics(pool: &SqlitePool, post_id: i64) -> Result<String
         None => format!("Metrikler guncellendi (begeni: {likes}; goruntulenme alinamadi){insights_note}"),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{instagram_auth_url, normalize_privacy_level, tiktok_auth_url};
+
+    #[test]
+    fn privacy_level_gecerli_degerleri_korur_ve_bosluklari_kirpar() {
+        assert_eq!(normalize_privacy_level("PUBLIC_TO_EVERYONE"), "PUBLIC_TO_EVERYONE");
+        assert_eq!(normalize_privacy_level("  MUTUAL_FOLLOW_FRIENDS "), "MUTUAL_FOLLOW_FRIENDS");
+        assert_eq!(normalize_privacy_level("FOLLOWER_OF_CREATOR"), "FOLLOWER_OF_CREATOR");
+        assert_eq!(normalize_privacy_level("SELF_ONLY"), "SELF_ONLY");
+    }
+
+    #[test]
+    fn privacy_level_bilinmeyeni_self_only_yapar() {
+        assert_eq!(normalize_privacy_level(""), "SELF_ONLY");
+        assert_eq!(normalize_privacy_level("public"), "SELF_ONLY");
+        assert_eq!(normalize_privacy_level("EVERYONE"), "SELF_ONLY");
+    }
+
+    #[test]
+    fn tiktok_auth_url_redirect_ve_state_degerlerini_kodlar() {
+        let url = tiktok_auth_url("anahtar", "https://ornek.com/cb?x=1&y=2", "durum 1");
+        assert!(url.starts_with("https://www.tiktok.com/v2/auth/authorize/?"));
+        assert!(url.contains("client_key=anahtar"));
+        assert!(url.contains("redirect_uri=https%3A%2F%2Fornek.com%2Fcb%3Fx%3D1%26y%3D2"));
+        assert!(url.contains("state=durum%201"));
+        assert!(url.contains("scope=user.info.basic,video.upload,video.publish"));
+        assert!(url.contains("response_type=code"));
+    }
+
+    #[test]
+    fn instagram_auth_url_redirect_ve_state_degerlerini_kodlar() {
+        let url = instagram_auth_url("app", "https://ornek.com/cb", "s");
+        assert!(url.starts_with("https://www.facebook.com/v21.0/dialog/oauth?"));
+        assert!(url.contains("client_id=app"));
+        assert!(url.contains("redirect_uri=https%3A%2F%2Fornek.com%2Fcb"));
+        assert!(url.contains("state=s"));
+        assert!(url.contains("instagram_content_publish"));
+        assert!(url.contains("response_type=code"));
+    }
+}

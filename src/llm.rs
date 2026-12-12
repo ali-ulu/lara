@@ -555,3 +555,42 @@ pub async fn execute_tool(pool: &SqlitePool, name: &str, input: &Value) -> Strin
         _ => format!("Bilinmeyen arac: {name}"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_text, flatten_content};
+    use serde_json::json;
+
+    #[test]
+    fn extract_text_yalnizca_metin_bloklarini_birlestirir() {
+        let resp = json!({
+            "content": [
+                {"type": "thinking", "thinking": "ic muhakeme"},
+                {"type": "text", "text": "Birinci paragraf"},
+                {"type": "tool_use", "id": "t1", "name": "get_help", "input": {}},
+                {"type": "text", "text": "Ikinci paragraf"}
+            ]
+        });
+        assert_eq!(extract_text(&resp), "Birinci paragraf\nIkinci paragraf");
+    }
+
+    #[test]
+    fn extract_text_eksik_veya_bozuk_icerikte_bos_doner() {
+        assert_eq!(extract_text(&json!({})), "");
+        assert_eq!(extract_text(&json!({"content": "duz metin"})), "");
+        assert_eq!(extract_text(&json!({"content": []})), "");
+        assert_eq!(extract_text(&json!({"content": [{"type": "text"}]})), "");
+        assert_eq!(extract_text(&json!(null)), "");
+    }
+
+    #[test]
+    fn flatten_content_metin_ve_blok_dizisini_duzlestirir() {
+        assert_eq!(flatten_content(&json!("merhaba")), "merhaba");
+        assert_eq!(
+            flatten_content(&json!([{"text": "a"}, {"type": "image"}, {"text": "b"}])),
+            "a\nb"
+        );
+        assert_eq!(flatten_content(&json!([])), "");
+        assert_eq!(flatten_content(&json!(42)), "");
+    }
+}
