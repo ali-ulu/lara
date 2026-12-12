@@ -23,6 +23,41 @@ fn find_tpl(id: &str) -> Option<&'static carousel::Template> {
     carousel::TEMPLATES.iter().find(|t| t.id == id)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msg_html_mesaj_yoksa_bos_doner() {
+        assert_eq!(msg_html(&None), "");
+    }
+
+    #[test]
+    fn msg_html_mesaji_kacar() {
+        assert_eq!(msg_html(&Some("Kaydedildi".into())), r#"<div class="msg">Kaydedildi</div>"#);
+        let html = msg_html(&Some("<script>alert('x')</script>".into()));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("&#39;"));
+    }
+
+    #[test]
+    fn find_tpl_tum_sablonlari_bulur() {
+        for tpl in carousel::TEMPLATES {
+            let found = find_tpl(tpl.id).expect("sablon bulunamadi");
+            assert_eq!(found.id, tpl.id);
+            assert_eq!(found.name, tpl.name);
+        }
+    }
+
+    #[test]
+    fn find_tpl_bilinmeyen_kimlikte_none_doner() {
+        assert!(find_tpl("").is_none());
+        assert!(find_tpl("editorial ").is_none());
+        assert!(find_tpl("yok-boyle-bir-sablon").is_none());
+    }
+}
+
 // ---------- Liste / galeri ----------
 
 pub async fn carousel_page(State(st): State<AppState>, Query(q): Query<Cq>) -> Response {
