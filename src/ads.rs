@@ -53,18 +53,29 @@ pub async fn search_ads(
     let status_code = resp.status();
     let body: serde_json::Value = resp.json().await.map_err(|e| format!("Meta yanıtı okunamadı: {e}"))?;
     if !status_code.is_success() {
-        let msg = body.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("bilinmeyen hata");
-        return Err(format!("Meta Ad Library hatası ({status_code}): {msg}"));
+        return Err(format!(
+            "Meta Ad Library hatası ({status_code}): {}",
+            meta_error_message(&body)
+        ));
     }
-    let mut out = Vec::new();
-    if let Some(arr) = body.get("data").and_then(|d| d.as_array()) {
-        for item in arr {
+    Ok(ads_from_response(&body))
+}
+
+/// `data` dizisindeki her reklamı `AdEntry`'ye çevirir; alan eksikse varsayılana düşer.
+fn ads_from_response(body: &serde_json::Value) -> Vec<AdEntry> {
+    let Some(arr) = body.get("data").and_then(|d| d.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|item| {
             let bodies = item.get("ad_creative_bodies").and_then(|v| v.as_array());
             let titles = item.get("ad_creative_link_titles").and_then(|v| v.as_array());
-            let platforms = item.get("publisher_platforms").and_then(|v| v.as_array())
+            let platforms = item
+                .get("publisher_platforms")
+                .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
                 .unwrap_or_default();
-            out.push(AdEntry {
+            AdEntry {
                 id: item.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
                 page_name: item.get("page_name").and_then(|v| v.as_str()).unwrap_or("?").to_string(),
                 title: titles.and_then(|t| t.first()).and_then(|t| t.as_str()).unwrap_or("").to_string(),
@@ -73,15 +84,19 @@ pub async fn search_ads(
                 platforms,
                 snapshot_url: item.get("ad_snapshot_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 page_id: item.get("page_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            });
-        }
-    }
-    Ok(out)
+            }
+        })
+        .collect()
+}
+
+fn meta_error_message(body: &serde_json::Value) -> &str {
+    body.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("bilinmeyen hata")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use sqlx::sqlite::SqlitePoolOptions;
 
     async fn test_pool() -> SqlitePool {
@@ -126,5 +141,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(access_token(&pool).await, Some("abc123".into()));
+    }
+
+    #[test]
+    fn yanit_tum_alanlari_esler() {
+        let body = json!({
+            "data": [{
+                "id": "ad-1",
+                "page_name": "Kahve Dukkani",
+                "ad_creative_link_titles": ["Ilk baslik", "Ikinci baslik"],
+                "ad_creative_bodies": ["Govde metni", "Yedek govde"],
+                "ad_delivery_start_time": "2026-01-02",
+                "publisher_platforms": ["facebook", "instagram"],
+                "ad_snapshot_url": "https://fb.me/1",
+                "page_id": "99"
+            }]
+        });
+        let ads = ads_from_response(&body);
+        assert_eq!(ads.len(), 1);
+        let ad = &ads[0];
+        assert_eq!(ad.id, "ad-1");
+        assert_eq!(ad.page_name, "Kahve Dukkani");
+        assert_eq!(ad.title, "Ilk baslik");
+        assert_eq!(ad.body, "Govde metni");
+        assert_eq!(ad.start_date, "2026-01-02");
+        assert_eq!(ad.platforms, vec!["facebook", "instagram"]);
+        assert_eq!(ad.snapshot_url, "https://fb.me/1");
+        assert_eq!(ad.page_id, "99");
+    }
+
+    #[test]
+    fn eksik_alanlar_varsayilana_duser() {
+        let ads = ads_from_response(&json!({"data": [{}]}));
+        let ad = &ads[0];
+        assert_eq!(ad.id, "");
+        assert_eq!(ad.page_name, "?");
+        assert_eq!(ad.title, "");
+        assert_eq!(ad.body, "");
+        assert_eq!(ad.start_date, "");
+        assert!(ad.platforms.is_empty());
+        assert_eq!(ad.snapshot_url, "");
+        assert_eq!(ad.page_id, "");
+    }
+
+    #[test]
+    fn data_yoksa_veya_dizi_degilse_bos_doner() {
+        assert!(ads_from_response(&json!({})).is_empty());
+        assert!(ads_from_response(&json!({"data": []})).is_empty());
+        assert!(ads_from_response(&json!({"data": {"id": "x"}})).is_empty());
+        assert!(ads_from_response(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn dizi_disi_platformlar_atlanir() {
+        let ads = ads_from_response(&json!({
+            "data": [{"publisher_platforms": ["facebook", 42, null, "instagram"]}]
+        }));
+        assert_eq!(ads[0].platforms, vec!["facebook", "instagram"]);
+    }
+
+    #[test]
+    fn birden_fazla_reklam_sirayi_korur() {
+        let ads = ads_from_response(&json!({"data": [{"id": "a"}, {"id": "b"}, {"id": "c"}]}));
+        let ids: Vec<&str> = ads.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn meta_hata_mesaji_okunur() {
+        assert_eq!(meta_error_message(&json!({"error": {"message": "kotu token"}})), "kotu token");
+        assert_eq!(meta_error_message(&json!({"error": {}})), "bilinmeyen hata");
+        assert_eq!(meta_error_message(&json!({"error": {"message": 5}})), "bilinmeyen hata");
+        assert_eq!(meta_error_message(&json!(null)), "bilinmeyen hata");
     }
 }
