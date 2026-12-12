@@ -234,3 +234,68 @@ pub async fn connect(url: &str) -> SqlitePool {
 
     pool
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Benzersiz gecici dosya DB'si: `sqlite::memory:` her baglantiya ayri
+    /// veritabani acarken havuz 4 baglanti kullaniyor.
+    async fn temp_pool() -> (SqlitePool, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "lara_test_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pool = connect(&format!("sqlite:{}", path.display())).await;
+        (pool, path)
+    }
+
+    async fn set(pool: &SqlitePool, key: &str, value: &str) {
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_setting_db_degerini_kirparak_dondurur() {
+        let (pool, path) = temp_pool().await;
+        set(&pool, "lara_test_k", "  deger  ").await;
+        assert_eq!(get_setting(&pool, "LARA_TEST_BOS_ENV", "lara_test_k").await, Some("deger".into()));
+        pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn get_setting_kayit_yoksa_none_doner() {
+        let (pool, path) = temp_pool().await;
+        assert_eq!(get_setting(&pool, "LARA_TEST_BOS_ENV", "olmayan_anahtar").await, None);
+        pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn get_setting_bos_degeri_yok_sayar() {
+        let (pool, path) = temp_pool().await;
+        set(&pool, "lara_test_bos", "   ").await;
+        assert_eq!(get_setting(&pool, "", "lara_test_bos").await, None);
+        pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn get_setting_tablo_yoksa_paniklemeden_none_doner() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        assert_eq!(get_setting(&pool, "", "anahtar").await, None);
+    }
+}
