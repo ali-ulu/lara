@@ -78,3 +78,53 @@ pub async fn search_ads(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("bellek veritabani acilamadi");
+        sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    fn env_token_var() -> bool {
+        std::env::var("META_ACCESS_TOKEN")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn token_yokken_turkce_yonlendirme_hatasi_doner() {
+        if env_token_var() {
+            return; // ortam degiskeni ayarlıysa bu yol test edilemez
+        }
+        let pool = test_pool().await;
+        let err = search_ads(&pool, "kahve", "", true, 10).await.unwrap_err();
+        assert!(err.contains("token"), "{err}");
+        assert!(err.contains("/ayarlar"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn access_token_ayarlar_tablosundan_okunur() {
+        if env_token_var() {
+            return;
+        }
+        let pool = test_pool().await;
+        assert_eq!(access_token(&pool).await, None);
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('meta_access_token', ' abc123 ')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(access_token(&pool).await, Some("abc123".into()));
+    }
+}

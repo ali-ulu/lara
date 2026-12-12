@@ -104,29 +104,9 @@ async fn transcribe_inner(
     }
 
     if timestamped
-        && let Some(segs) = json.get("segments").and_then(|v| v.as_array())
+        && let Some(out) = segments_to_timestamped(&json)
     {
-            let lines: Vec<String> = segs
-                .iter()
-                .filter_map(|s| {
-                    let st = s.get("start").and_then(|x| x.as_f64())? as u64;
-                    let en = s.get("end").and_then(|x| x.as_f64())? as u64;
-                    let txt = s.get("text").and_then(|x| x.as_str())?.trim();
-                    if txt.is_empty() {
-                        return None;
-                    }
-                    Some(format!(
-                        "[{:02}:{:02} - {:02}:{:02}] {txt}",
-                        st / 60,
-                        st % 60,
-                        en / 60,
-                        en % 60
-                    ))
-                })
-                .collect();
-            if !lines.is_empty() {
-                return Ok(lines.join("\n"));
-            }
+        return Ok(out);
     }
 
     json.get("text")
@@ -134,6 +114,34 @@ async fn transcribe_inner(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Konusma metni bos dondu".into())
+}
+
+/// `verbose_json` yanitindaki segmentleri "[dd:dd - dd:dd] metin" satirlarina cevirir.
+/// Segment yoksa veya hepsi bossa `None` doner; cagiran taraf duz `text` alanina duser.
+fn segments_to_timestamped(json: &Value) -> Option<String> {
+    let segs = json.get("segments").and_then(|v| v.as_array())?;
+    let lines: Vec<String> = segs
+        .iter()
+        .filter_map(|s| {
+            let st = s.get("start").and_then(|x| x.as_f64())? as u64;
+            let en = s.get("end").and_then(|x| x.as_f64())? as u64;
+            let txt = s.get("text").and_then(|x| x.as_str())?.trim();
+            if txt.is_empty() {
+                return None;
+            }
+            Some(format!(
+                "[{:02}:{:02} - {:02}:{:02}] {txt}",
+                st / 60,
+                st % 60,
+                en / 60,
+                en % 60
+            ))
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(lines.join("\n"))
 }
 
 pub fn build_multipart_audio_with_format(
@@ -169,4 +177,51 @@ pub fn build_multipart_audio_with_format(
     out.extend_from_slice(audio_bytes);
     out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segments_to_timestamped;
+    use serde_json::json;
+
+    #[test]
+    fn segmentler_zaman_damgali_satirlara_cevrilir() {
+        let resp = json!({
+            "segments": [
+                {"start": 0.0, "end": 2.7, "text": " merhaba dunya "},
+                {"start": 65.4, "end": 71.0, "text": "ikinci bolum"}
+            ]
+        });
+        assert_eq!(
+            segments_to_timestamped(&resp).unwrap(),
+            "[00:00 - 00:02] merhaba dunya\n[01:05 - 01:11] ikinci bolum"
+        );
+    }
+
+    #[test]
+    fn saniye_kesirleri_asagi_yuvarlanir() {
+        let resp = json!({"segments": [{"start": 1.99, "end": 61.5, "text": "x"}]});
+        assert_eq!(segments_to_timestamped(&resp).unwrap(), "[00:01 - 01:01] x");
+    }
+
+    #[test]
+    fn eksik_alanli_veya_bos_segmentler_atlanir() {
+        let resp = json!({
+            "segments": [
+                {"start": 0.0, "end": 1.0, "text": "   "},
+                {"start": 1.0, "text": "bitis yok"},
+                {"end": 2.0, "text": "baslangic yok"},
+                {"start": 2.0, "end": 3.0, "text": "gecerli"}
+            ]
+        });
+        assert_eq!(segments_to_timestamped(&resp).unwrap(), "[00:02 - 00:03] gecerli");
+    }
+
+    #[test]
+    fn segment_yoksa_veya_hepsi_bossa_none_doner() {
+        assert!(segments_to_timestamped(&json!({"text": "duz metin"})).is_none());
+        assert!(segments_to_timestamped(&json!({"segments": []})).is_none());
+        assert!(segments_to_timestamped(&json!({"segments": [{"start": 0, "end": 1, "text": " "}]})).is_none());
+        assert!(segments_to_timestamped(&json!(null)).is_none());
+    }
 }
