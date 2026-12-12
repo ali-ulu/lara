@@ -1,0 +1,10 @@
+/target/
+*.db
+*.db-journal
+*.db-wal
+*.pdb
+.env
+/data/renders/
+/data/uploads/
+/data/tmp/
+/data/carousels/
