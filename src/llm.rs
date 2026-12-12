@@ -7,11 +7,68 @@ const DEFAULT_MODEL: &str = "claude-sonnet-4-5";
 pub struct Llm {
     key: String,
     pub model: String,
+    /// Some("claude"|"codex"|"gemini") ise abonelige bagli resmi CLI uzerinden calisir (API anahtari gerekmez).
+    cli: Option<String>,
+}
+
+/// CLI modunda mesaj icerigini (metin veya blok dizisi) duz metne indirger.
+fn flatten_content(c: &Value) -> String {
+    match c {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+async fn run_cli(bin: &str, prompt: &str) -> Result<String, String> {
+    use tokio::io::AsyncWriteExt;
+    let args: &[&str] = match bin {
+        "claude" => &["-p"],
+        "codex" => &["exec", "--skip-git-repo-check", "-"],
+        "gemini" => &["-p", " "],
+        _ => return Err("Bilinmeyen CLI saglayici".into()),
+    };
+    // Windows'ta .cmd kabuklari icin cmd /C; argumanlar sabit oldugundan enjeksiyon yok, istem stdin'den gider.
+    let mut cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C").arg(bin);
+        c
+    } else {
+        tokio::process::Command::new(bin)
+    };
+    let mut child = cmd
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("'{bin}' CLI baslatilamadi (kurulu ve giris yapilmis mi?): {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(prompt.as_bytes()).await;
+    }
+    let out = tokio::time::timeout(std::time::Duration::from_secs(300), child.wait_with_output())
+        .await
+        .map_err(|_| format!("'{bin}' CLI 5 dakikada yanit vermedi"))?
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("'{bin}' CLI hata verdi (giris yapildi mi? terminalde `{bin}` ile oturum ac): {}", err.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 impl Llm {
     /// Once ortam degiskeni, yoksa settings tablosu.
     pub async fn resolve(pool: &SqlitePool) -> Result<Self, String> {
+        let provider = crate::db::get_setting(pool, "", "llm_provider").await.unwrap_or_default();
+        if matches!(provider.as_str(), "claude" | "codex" | "gemini") {
+            return Ok(Self { key: String::new(), model: provider.clone(), cli: Some(provider) });
+        }
         let key = crate::db::get_setting(pool, "ANTHROPIC_API_KEY", "anthropic_api_key")
             .await
             .ok_or_else(|| {
@@ -20,7 +77,7 @@ impl Llm {
         let model = crate::db::get_setting(pool, "", "anthropic_model")
             .await
             .unwrap_or_else(|| DEFAULT_MODEL.to_string());
-        Ok(Self { key, model })
+        Ok(Self { key, model, cli: None })
     }
 
     fn client(&self) -> Result<reqwest::Client, String> {
@@ -32,6 +89,9 @@ impl Llm {
 
     /// Tek tur: system + user -> duz metin yanit.
     pub async fn complete(&self, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
+        if let Some(bin) = &self.cli {
+            return run_cli(bin, &format!("SISTEM TALIMATI:\n{system}\n\nKULLANICI:\n{user}")).await;
+        }
         let body = json!({
             "model": self.model,
             "max_tokens": max_tokens,
@@ -51,6 +111,18 @@ impl Llm {
         tools: Vec<Value>,
         max_tokens: u32,
     ) -> Result<String, String> {
+        if let Some(bin) = &self.cli {
+            // shortcut: CLI modunda arac cagrisi yok, sohbet duz metin; arac destegi icin API anahtari gerekir.
+            let convo = history
+                .iter()
+                .map(|m| {
+                    let who = if m.get("role").and_then(|r| r.as_str()) == Some("user") { "KULLANICI" } else { "LARA" };
+                    format!("{who}: {}", flatten_content(m.get("content").unwrap_or(&Value::Null)))
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            return run_cli(bin, &format!("SISTEM TALIMATI:\n{system}\n\nSOHBET:\n{convo}\n\nLARA:")).await;
+        }
         let mut messages = history;
         for _ in 0..8 {
             let body = json!({

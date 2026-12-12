@@ -2585,6 +2585,8 @@ struct AyarlarForm {
     #[serde(default)]
     api_key: String,
     #[serde(default)]
+    llm_provider: String,
+    #[serde(default)]
     model: String,
     #[serde(default)]
     scrapegraph_api_key: String,
@@ -2713,6 +2715,9 @@ async fn ayarlar_page(State(st): State<AppState>, Query(q): Query<AyarlarQuery>)
         let m = get_db_setting(&st.pool, "anthropic_model").await;
         if m.is_empty() { "claude-sonnet-4-5".into() } else { m }
     };
+    let prov_cur = get_db_setting(&st.pool, "llm_provider").await;
+    let sel = |v: &str| if prov_cur == v { " selected" } else { "" };
+    let (pv_api, pv_claude, pv_codex, pv_gemini) = (sel("api"), sel("claude"), sel("codex"), sel("gemini"));
     let sg_env = std::env::var("SCRAPEGRAPH_API_KEY")
         .map(|k| !k.trim().is_empty())
         .unwrap_or(false);
@@ -2813,6 +2818,14 @@ async fn ayarlar_page(State(st): State<AppState>, Query(q): Query<AyarlarQuery>)
     let body = format!(
         r#"<h1>Ayarlar &amp; Hesaplar</h1>{msg}
 <form method="post" class="card">
+<h2>Yapay Zeka Bağlantısı</h2>
+<label>Yapay zeka sağlayıcı</label><select name="llm_provider">
+<option value="api"{pv_api}>Anthropic API anahtarı</option>
+<option value="claude"{pv_claude}>Claude aboneliğim (Claude Code CLI girişi, API gerekmez)</option>
+<option value="codex"{pv_codex}>ChatGPT aboneliğim (Codex CLI girişi)</option>
+<option value="gemini"{pv_gemini}>Gemini hesabım (Gemini CLI girişi)</option>
+</select>
+<p class="muted">Abonelik modu için ilgili CLI'ı bilgisayara kur ve terminalde bir kez giriş yap (örn. <code>claude</code> → /login). Lara resmi CLI'ı çalıştırır; token'ına dokunmaz. Bu modda araç çağrısı (asistanın arşivde arama yapması) kapalıdır, düz sohbet/senaryo çalışır.</p>
 <h2>Anthropic, ScrapeGraphAI &amp; Whisper</h2>
 <p class="muted">Anthropic: {ant_hint} · ScrapeGraphAI: {sg_hint} · Groq: {groq_hint} · OpenAI: {oai_hint}</p>
 <label>Anthropic API anahtari</label><input type="password" name="api_key" placeholder="sk-ant-... (degistirmek istemiyorsan bos birak)">
@@ -2895,6 +2908,14 @@ async fn ayarlar_save(State(st): State<AppState>, Form(input): Form<AyarlarForm>
         }
     }
 
+    let prov = match input.llm_provider.as_str() {
+        p @ ("claude" | "codex" | "gemini") => p,
+        _ => "api",
+    };
+    if let Err(e) = set_db_setting(&st.pool, "llm_provider", prov).await {
+        db_log("llm_provider", &e);
+        failures.push("llm_provider".to_string());
+    }
     let m = if input.model.trim().is_empty() {
         "claude-sonnet-4-5"
     } else {
