@@ -241,26 +241,14 @@ fn db_warn_box(warn: &Option<String>) -> String {
 const HERO_HTML: &str = r#"<section class="hero-glass" data-scroll-scene>
 <div class="hero-layout">
   <div data-scroll-title>
-    <span class="role-chip">Kişisel Viral Video Stüdyosu</span>
-    <h1 class="editorial-lead">Lara
-      <a class="inline-agent" href="/viral" title="Viral Analist"><img src="/assets/lara-scout.jpg" alt="Viral Analist"></a>
-      viral fırsatları yakalar,
-      <a class="inline-agent tilt-r" href="/senaryo" title="Baş Senarist"><img src="/assets/lara-main.jpg" alt="Baş Senarist"></a>
-      senaryonu yazar,
-      <a class="inline-agent" href="/kurgu" title="9:16 Kurgu Şefi"><img src="/assets/lara-editor.jpg" alt="Kurgu Şefi"></a>
-      9:16 kurgular ve
-      <a class="inline-agent" href="/asistan" title="Baş Kreatif Direktör"><img src="/assets/lara-director.jpg" alt="Direktör"></a>
-      yayına hazırlar.
-    </h1>
-    <p class="muted" style="margin-bottom:14px">Tüm ajan modüllerine doğrudan buradan komut ver veya tek tıkla stüdyo akışına geç.</p>
+    <h1 class="editorial-lead">Fikirden yayına: viral hook, senaryo ve 9:16 kurgu tek stüdyoda.</h1>
+    <p class="muted">Lara dört modülle çalışır — analist, senarist, kurgu şefi ve direktör. Görevi yaz, gerisini o yürütür.</p>
     <form method="post" action="/asistan/send" class="chat-form" style="margin-top:0">
-      <input name="text" required placeholder="Lara'ya görev ver: Örn. Kahve nişinde 3 viral hook ve 30 sn senaryo yaz..." style="flex:1">
-      <button class="btn" type="submit">Lara'ya Gönder &rarr;</button>
+      <input name="text" required placeholder="Görev: kahve nişinde 3 hook ve 30 sn senaryo" style="flex:1">
+      <button class="btn" type="submit">Görevi ver</button>
     </form>
-    <div class="row" style="margin-top:14px">
-      <a class="btn btn-sm" href="/projects/new">+ Yeni Proje</a>
-      <a class="btn btn-sm btn-ghost" href="/viral">Viral Tara</a>
-      <a class="btn btn-sm btn-ghost" href="/kurgu">9:16 Kurgu</a>
+    <div class="row">
+      <a class="btn btn-sm btn-ghost" href="/viral">Viral tara</a>
     </div>
   </div>
   <div class="hero-portrait-card" data-scroll-card>
@@ -323,8 +311,8 @@ async fn list_projects(State(st): State<AppState>) -> Response {
 
 <section class="agents-stage">
   <div class="agents-stage-head">
-    <span>&#9733; Uzmanların üzerine gel — görevlerini gör ve tıkla</span>
-    <span class="live-pill">4 AI Uzman Modülü</span>
+    <span>Uzmanların üzerine gel — görevini gör, tıkla</span>
+    <span class="live-pill">4 modül</span>
   </div>
   <div class="agents-roster">
     <a class="agent-figure" href="/asistan">
@@ -348,17 +336,17 @@ async fn list_projects(State(st): State<AppState>) -> Response {
       <div class="agent-meta"><strong>Kurgu Şefi</strong><span>Jump-Cut &amp; Klip</span></div>
     </a>
   </div>
-  <div class="agents-live-bar">&#9889; Araştırma, senaryo, 9:16 kurgu ve yayın — tek stüdyoda.</div>
+  <div class="agents-live-bar">Araştırma · senaryo · 9:16 kurgu · yayın</div>
 </section>"#].concat();
 
     let stats_html = format!(
         r#"<div class="bento-frame"><div class="stats-grid">
-<a class="stat" href="/projects"><div class="stat-top"><span class="stat-ico">&#9635;</span><span>Projeler</span></div><strong>{}</strong><div class="stat-foot">Aktif marka</div></a>
-<a class="stat" href="/viral"><div class="stat-top"><span class="stat-ico">&#9889;</span><span>Viral Arşiv</span></div><strong>{c_videos}</strong><div class="stat-foot">Kayıtlı video</div></a>
-<a class="stat" href="/rakipler"><div class="stat-top"><span class="stat-ico">&#9673;</span><span>Rakip Takibi</span></div><strong>{c_comps}</strong><div class="stat-foot">İzlenen hesap</div></a>
-<a class="stat" href="/senaryo"><div class="stat-top"><span class="stat-ico">&#9998;</span><span>Senaryolar</span></div><strong>{c_scripts}</strong><div class="stat-foot">Çekime hazır</div></a>
-<a class="stat" href="/kurgu"><div class="stat-top"><span class="stat-ico">&#9654;</span><span>9:16 Kurgu</span></div><strong>{c_renders}</strong><div class="stat-foot">Tamamlanan</div></a>
-<a class="stat" href="/paylasimlar"><div class="stat-top"><span class="stat-ico">&#8599;</span><span>Paylaşımlar</span></div><strong>{c_posts}</strong><div class="stat-foot">Yayında</div></a>
+<a class="stat" href="/projects"><div class="stat-top"><span>Projeler</span></div><strong>{}</strong><div class="stat-foot">Aktif marka</div></a>
+<a class="stat" href="/viral"><div class="stat-top"><span>Viral Arşiv</span></div><strong>{c_videos}</strong><div class="stat-foot">Kayıtlı video</div></a>
+<a class="stat" href="/rakipler"><div class="stat-top"><span>Rakip Takibi</span></div><strong>{c_comps}</strong><div class="stat-foot">İzlenen hesap</div></a>
+<a class="stat" href="/senaryo"><div class="stat-top"><span>Senaryolar</span></div><strong>{c_scripts}</strong><div class="stat-foot">Çekime hazır</div></a>
+<a class="stat" href="/kurgu"><div class="stat-top"><span>9:16 Kurgu</span></div><strong>{c_renders}</strong><div class="stat-foot">Tamamlanan</div></a>
+<a class="stat" href="/paylasimlar"><div class="stat-top"><span>Paylaşımlar</span></div><strong>{c_posts}</strong><div class="stat-foot">Yayında</div></a>
 </div></div>"#,
         projects.len()
     );
@@ -2484,7 +2472,7 @@ async fn asistan_page(State(st): State<AppState>, Query(q): Query<AsistanQuery>)
         r#"<h1>Lara AI Asistan</h1><p class="muted">Uzman modunu seç, sesli dikte et veya doğrudan Lara'ya görev ver</p>{warn}{persona_cards}
 <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">{pills}</div>
 <div class="chat card">{bubbles}</div>
-<form method="post" action="/asistan/send" enctype="multipart/form-data" class="chat-form"><input id="chatInput" name="text" value="{prefill}" placeholder="Lara'ya mesaj yaz..." style="flex:1"><input id="chatFile" name="attachment" type="file" accept="image/*" hidden onchange="attachmentChanged()"><span id="attachName" class="attach-chip" hidden></span><button class="btn btn-ghost" type="button" onclick="document.getElementById('chatFile').click()" title="Görsel ekle">Görsel</button><button class="btn btn-ghost" type="button" onclick="dictateChat()">Dikte</button><button class="btn" type="submit">Gonder</button></form>
+<form method="post" action="/asistan/send" enctype="multipart/form-data" class="chat-form"><input id="chatInput" name="text" value="{prefill}" placeholder="Lara'ya mesaj yaz..." style="flex:1"><input id="chatFile" name="attachment" type="file" accept="image/*" hidden onchange="attachmentChanged()"><span id="attachName" class="attach-chip" hidden></span><button class="btn btn-ghost" type="button" onclick="document.getElementById('chatFile').click()" title="Görsel ekle">Görsel</button><button class="btn btn-ghost" type="button" onclick="dictateChat()">Dikte</button><button class="btn" type="submit">Gönder</button></form>
 <form method="post" action="/asistan/clear" style="margin-top:10px"><button class="btn btn-ghost danger">Sohbeti Temizle</button></form>
 {ASISTAN_JS}"#
     );
@@ -3270,7 +3258,7 @@ async fn kurgu_page(State(st): State<AppState>, Query(q): Query<KurguQuery>) -> 
 <form method="post" action="/kurgu/render" enctype="multipart/form-data" class="card">
 <label>Video (MP4)</label><input type="file" name="video" accept="video/mp4,video/*" required>
 <label>Senaryo (opsiyonel)</label><select name="script_id"><option value="">— Senaryosuz (elle gir) —</option>{script_opts}</select>
-<label>Sablon</label><select name="template">{tpl_opts}</select>
+<label>Şablon</label><select name="template">{tpl_opts}</select>
 <label>Hook (ilk 3 sn ust yazi)</label><input name="hook" value="{hook}" placeholder="Bos birakirsan secili senaryodan otomatik cekilir">
 <label>Altyazi metni</label><textarea name="captions" placeholder="Bos birakirsan secili senaryo govdesinden otomatik cekilir">{captions}</textarea>
 <div class="row" style="margin-top:8px">
@@ -3544,7 +3532,7 @@ async fn kurgu_detail(State(st): State<AppState>, Path(id): Path<i64>) -> Respon
 {refresh_script}
 {err_html}
 <div class="card">
-<p><strong>Durum:</strong> <span class="tag {sc}">{status}</span> &nbsp; <strong>Sablon:</strong> {tpl} &nbsp; <strong>Jump-Cut:</strong> {jc}</p>
+<p><strong>Durum:</strong> <span class="tag {sc}">{status}</span> &nbsp; <strong>Şablon:</strong> {tpl} &nbsp; <strong>Jump-Cut:</strong> {jc}</p>
 <p><strong>Girdi:</strong> <a class="video-link" href="/files/uploads/{ip}" target="_blank">{ip}</a></p>
 <p><strong>Hook:</strong> {hook}</p>
 <p><strong>CTA:</strong> {cta}</p>
@@ -4175,7 +4163,7 @@ async fn strateji_page(State(st): State<AppState>, Query(q): Query<AyarlarQuery>
     }
 
     let form_html = if projects.is_empty() {
-        r#"<div class="msg">Once <a href="/projects/new">proje ekleyin</a>.</div>"#.into()
+        r#"<div class="msg">Önce <a href="/projects/new">proje ekleyin</a>.</div>"#.into()
     } else {
         format!(
             r#"<form method="post" action="/strateji/generate" class="card">
