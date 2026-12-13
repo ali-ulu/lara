@@ -16,8 +16,9 @@ mod ui;
 
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Form, Multipart, Path, Query, State},
-    http::{header, StatusCode},
+    extract::{DefaultBodyLimit, Form, Multipart, Path, Query, Request, State},
+    http::{header, Method, StatusCode},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Router,
@@ -137,6 +138,10 @@ async fn main() {
             get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], ui::CSS) }),
         )
         .layer(DefaultBodyLimit::max(250 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(
+            AppState { pool: pool.clone() },
+            guard,
+        ))
         .with_state(AppState { pool: pool.clone() });
 
     let addr = std::env::var("LARA_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
@@ -2720,6 +2725,86 @@ async fn resolve_base_url(pool: &SqlitePool) -> String {
     base_url_from(public.as_deref(), &addr)
 }
 
+/// Host/Origin kapisi: DNS rebinding (Host) ve CSRF (Origin/Referer).
+/// Loopback ve IP-literal Host'lar serbest; alan adlari yalnizca LARA_ADDR,
+/// public_base_url ve LARA_ALLOWED_HOSTS icindeyse kabul edilir.
+async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    if !host_allowed(&host, &st.pool).await {
+        return (StatusCode::MISDIRECTED_REQUEST, "Gecersiz Host").into_response();
+    }
+    if matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        let referer = req.headers().get(header::REFERER).and_then(|v| v.to_str().ok());
+        if !origin_allowed(origin, referer, &host) {
+            return (StatusCode::FORBIDDEN, "Cross-origin istek reddedildi").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+/// "127.0.0.1:7878" -> "127.0.0.1", "[::1]:7878" -> "::1", kucuk harf.
+fn host_only(value: &str) -> String {
+    let v = value.trim().to_ascii_lowercase();
+    if let Some(rest) = v.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        return rest[..end].to_string();
+    }
+    v.split(':').next().unwrap_or_default().to_string()
+}
+
+fn is_ip_literal(host: &str) -> bool {
+    host.parse::<std::net::Ipv4Addr>().is_ok() || host.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
+async fn host_allowed(host: &str, pool: &SqlitePool) -> bool {
+    let h = host_only(host);
+    if h.is_empty() {
+        return false;
+    }
+    if h == "localhost" || is_ip_literal(&h) {
+        return true;
+    }
+    let addr = std::env::var("LARA_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let mut extra = vec![host_only(&addr)];
+    if let Some(public) = db::get_setting(pool, "LARA_PUBLIC_URL", "public_base_url").await
+        && let Some(after_scheme) = public.split("://").nth(1)
+    {
+        extra.push(host_only(after_scheme.split('/').next().unwrap_or_default()));
+    }
+    if let Ok(list) = std::env::var("LARA_ALLOWED_HOSTS") {
+        extra.extend(list.split(',').map(host_only).filter(|s| !s.is_empty()));
+    }
+    extra.iter().any(|a| a == &h)
+}
+
+/// Origin varsa yalnizca o; yoksa Referer; ikisi de yoksa (curl, MCP, yerel
+/// istemciler) izin ver. `Origin: null` her zaman reddedilir.
+fn origin_allowed(origin: Option<&str>, referer: Option<&str>, host: &str) -> bool {
+    if let Some(o) = origin {
+        return !o.eq_ignore_ascii_case("null") && same_host(o, host);
+    }
+    match referer {
+        Some(r) => same_host(r, host),
+        None => true,
+    }
+}
+
+fn same_host(url: &str, host: &str) -> bool {
+    let after_scheme = url.split("://").nth(1).unwrap_or_default();
+    let got = host_only(after_scheme.split('/').next().unwrap_or_default());
+    !got.is_empty() && got == host_only(host)
+}
+
 /// OAuth callback adresini kurar. `public_base_url` bossa dinleme adresine duser;
 /// `0.0.0.0` istemcinin erisebilecegi bir adres olmadigi icin `127.0.0.1`'e cevrilir.
 fn base_url_from(public: Option<&str>, addr: &str) -> String {
@@ -4613,5 +4698,42 @@ mod tests {
         assert_eq!(urlencode("ş"), "%C5%9F");
         assert_eq!(urlencode("a_b-c.d"), "a_b-c.d");
         assert_eq!(urlencode("50%"), "50%25");
+    }
+
+    #[test]
+    fn host_only_port_ve_ipv6_soyar() {
+        assert_eq!(host_only("127.0.0.1:7878"), "127.0.0.1");
+        assert_eq!(host_only("[::1]:7878"), "::1");
+        assert_eq!(host_only("LOCALHOST"), "localhost");
+        assert_eq!(host_only(""), "");
+    }
+
+    #[test]
+    fn host_allowed_ip_ve_loopback_serbest_alan_adi_degil() {
+        assert!(is_ip_literal(&host_only("192.168.1.5:7878")));
+        assert!(is_ip_literal("10.0.0.1"));
+        assert!(is_ip_literal("::1"));
+        assert!(!is_ip_literal("evil.example"));
+        assert!(!is_ip_literal("localhost"));
+    }
+
+    #[test]
+    fn origin_allowed_ayni_origin_ve_yok_durumlari() {
+        let host = "127.0.0.1:7878";
+        assert!(origin_allowed(Some("http://127.0.0.1:7878"), None, host));
+        assert!(origin_allowed(None, Some("http://127.0.0.1:7878/projects"), host));
+        assert!(origin_allowed(None, None, host));
+        assert!(!origin_allowed(Some("https://evil.example"), None, host));
+        assert!(!origin_allowed(None, Some("https://evil.example/x"), host));
+        assert!(!origin_allowed(Some("null"), None, host));
+        assert!(!origin_allowed(Some("http://evil.example"), Some("http://127.0.0.1:7878"), host));
+    }
+
+    #[test]
+    fn same_host_port_ve_sema_farkini_yok_sayar() {
+        assert!(same_host("http://localhost:7878/x", "localhost:7878"));
+        assert!(same_host("https://lara.example.com", "lara.example.com:443"));
+        assert!(!same_host("https://lara.example.com.evil.example", "lara.example.com"));
+        assert!(!same_host("https://evil.example/?x=lara.example.com", "lara.example.com"));
     }
 }
