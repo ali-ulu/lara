@@ -13,13 +13,17 @@ mod render {
 mod carousel;
 
 fn main() {
-    let dir = std::env::args().nth(1).unwrap_or_else(|| std::env::temp_dir().join("carousel-preview").to_string_lossy().into());
+    let dir = std::path::PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .unwrap_or_else(|| std::env::temp_dir().join("carousel-preview").to_string_lossy().into()),
+    );
     std::fs::create_dir_all(&dir).unwrap();
     let content = carousel::sample_content("Örnek");
     for t in carousel::TEMPLATES {
         for (i, html) in carousel::render_all_html(t, &content).iter().enumerate() {
-            std::fs::write(format!("{dir}\\{}-{:02}.html", t.id, i + 1), html).unwrap();
+            std::fs::write(dir.join(format!("{}-{:02}.html", t.id, i + 1)), html).unwrap();
         }
     }
-    println!("yazildi: {dir}");
+    println!("yazildi: {}", dir.display());
 }

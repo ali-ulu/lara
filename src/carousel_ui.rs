@@ -371,7 +371,14 @@ pub async fn carousel_save(
         input.title.trim().to_string()
     };
     match carousel::save_carousel(&st.pool, Some(id), &title, &row.template_id, &content).await {
-        Ok(_) => Redirect::to(&format!("/carousel/{id}?msg=Kaydedildi.")).into_response(),
+        Ok(_) => {
+            // Icerik degisti; eski PNG'ler artik gecersiz. Sonraki onizleme/indirme yeniden uretir.
+            let dir = crate::render::data_dir()
+                .join("carousels")
+                .join(id.to_string());
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+            Redirect::to(&format!("/carousel/{id}?msg=Kaydedildi.")).into_response()
+        }
         Err(e) => Redirect::to(&format!(
             "/carousel/{id}?msg={}",
             urlencode(&format!("Kaydedilemedi: {e}"))

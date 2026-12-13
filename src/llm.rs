@@ -558,7 +558,7 @@ pub async fn execute_tool(pool: &SqlitePool, name: &str, input: &Value) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_text, flatten_content};
+    use super::{extract_text, flatten_content, tool_definitions};
     use serde_json::json;
 
     #[test]
@@ -592,5 +592,27 @@ mod tests {
         );
         assert_eq!(flatten_content(&json!([])), "");
         assert_eq!(flatten_content(&json!(42)), "");
+    }
+
+    #[test]
+    fn tool_definitions_benzersiz_isim_ve_sema_tasir() {
+        let tools = tool_definitions();
+        assert!(!tools.is_empty());
+        let mut names = std::collections::HashSet::new();
+        for t in &tools {
+            let name = t
+                .get("name")
+                .and_then(|v| v.as_str())
+                .expect("arac adi olmali");
+            assert!(names.insert(name.to_string()), "tekrar eden arac: {name}");
+            assert!(t.get("input_schema").is_some(), "{name} sema eksik");
+            assert!(
+                !t.get("description")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("")
+                    .is_empty(),
+                "{name} aciklama eksik"
+            );
+        }
     }
 }

@@ -277,7 +277,10 @@ fn truncate_str(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_view_count;
+    use super::{
+        detect_platform, extract_json_array, parse_videos, parse_view_count, truncate_str,
+    };
+    use serde_json::json;
 
     #[test]
     fn parses_suffixes() {
@@ -291,5 +294,61 @@ mod tests {
         assert_eq!(parse_view_count("2,5"), Some(3)); // 2.5 yuvarlanir
         assert_eq!(parse_view_count(""), None);
         assert_eq!(parse_view_count("abc"), None);
+    }
+
+    #[test]
+    fn platform_url_ile_eslesir() {
+        assert_eq!(detect_platform("https://www.tiktok.com/@a/video/1"), "tiktok");
+        assert_eq!(detect_platform("https://instagram.com/reel/1"), "instagram");
+        assert_eq!(detect_platform("https://youtube.com/shorts/1"), "diger");
+    }
+
+    #[test]
+    fn truncate_str_karakter_sayar_ve_ek_koyar() {
+        assert_eq!(truncate_str("kisa", 10), "kisa");
+        assert_eq!(truncate_str("şğüöçı", 3), "şğü…");
+        assert_eq!(truncate_str("abc", 3), "abc");
+    }
+
+    #[test]
+    fn extract_json_array_metin_icinden_dizi_alir() {
+        assert_eq!(
+            extract_json_array("cevap: [{\"a\":1}] son"),
+            Some(json!([{"a": 1}]))
+        );
+        assert!(extract_json_array("dizi yok").is_none());
+        assert!(extract_json_array("[bozuk").is_none());
+    }
+
+    #[test]
+    fn parse_videos_urlsuz_kayitlari_atlar_ve_alanlari_doldurur() {
+        let result = json!([
+            {"url": "https://www.tiktok.com/@a/video/1", "title": "T", "views": "1.2K", "likes": 5},
+            {"title": "url yok"}
+        ]);
+        let vids = parse_videos(result, "kahve", "test").unwrap();
+        assert_eq!(vids.len(), 1);
+        assert_eq!(vids[0].platform, "tiktok");
+        assert_eq!(vids[0].views, Some(1200));
+        assert_eq!(vids[0].likes, Some(5));
+        assert_eq!(vids[0].niche, "kahve");
+        assert_eq!(vids[0].source, "test");
+    }
+
+    #[test]
+    fn parse_videos_metin_icindeki_diziyi_de_ayristirir() {
+        let vids = parse_videos(
+            json!("İşte liste: [{\"url\":\"https://instagram.com/reel/1\"}]"),
+            "",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(vids.len(), 1);
+        assert_eq!(vids[0].platform, "instagram");
+    }
+
+    #[test]
+    fn parse_videos_dizi_yoksa_hata_doner() {
+        assert!(parse_videos(json!({"a": 1}), "", "x").is_err());
     }
 }

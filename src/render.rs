@@ -597,7 +597,12 @@ fn split_captions(text: &str, max_chars: usize) -> Vec<String> {
             let mut rest = sentence.to_string();
             while rest.chars().count() > max_chars {
                 let cut: String = rest.chars().take(max_chars).collect();
-                let at = cut.rfind(' ').unwrap_or(max_chars);
+                // rfind bayt konumu dondurur; take/skip karakter sayar (Turkce cok baytli harfler).
+                let at = cut
+                    .rfind(' ')
+                    .map(|b| cut[..b].chars().count())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(max_chars);
                 let piece: String = rest.chars().take(at).collect();
                 if !piece.trim().is_empty() {
                     chunks.push(piece.trim().to_string());
@@ -649,7 +654,7 @@ fn pick_font() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::build_select_expression;
+    use super::{build_select_expression, escape_filter_path, split_captions};
 
     #[test]
     fn select_expression_contains_all_segments() {
@@ -664,5 +669,40 @@ mod tests {
     fn select_expression_single_segment() {
         let expr = build_select_expression(&[(1.5, 4.25)]);
         assert_eq!(expr, "between(t,1.500,4.250)");
+    }
+
+    #[test]
+    fn split_captions_kisa_metni_tek_parca_birakir() {
+        assert_eq!(split_captions("Kisa bir cumle.", 44), vec!["Kisa bir cumle"]);
+        assert!(split_captions("   ", 44).is_empty());
+    }
+
+    #[test]
+    fn split_captions_cumleleri_sinirda_boler() {
+        assert_eq!(split_captions("Bir. Iki. Uc.", 5), vec!["Bir", "Iki", "Uc"]);
+    }
+
+    #[test]
+    fn split_captions_uzun_turkce_cumlede_karakter_kaybetmez() {
+        let text = "Bu cümlede şğüöçı karakterleri var ve tek bir uzun cümle olduğu için parçalara bölünmesi gerekiyor";
+        let chunks = split_captions(text, 30);
+        assert!(chunks.len() > 1, "{chunks:?}");
+        let joined = chunks.join(" ");
+        for word in text.split_whitespace() {
+            assert!(joined.contains(word), "kaybolan kelime: {word}");
+        }
+        assert!(chunks.iter().all(|c| c.chars().count() <= 30), "{chunks:?}");
+    }
+
+    #[test]
+    fn escape_filter_path_ffmpeg_ozel_karakterleri_kacar() {
+        assert_eq!(
+            escape_filter_path(std::path::Path::new("/tmp/a b/c:d'e.txt")),
+            "/tmp/a b/c\\:d\\'e.txt"
+        );
+        assert_eq!(
+            escape_filter_path(std::path::Path::new(r"C:\tmp\x.txt")),
+            "C\\:/tmp/x.txt"
+        );
     }
 }

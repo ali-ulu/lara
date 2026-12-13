@@ -1138,4 +1138,28 @@ mod tests {
         assert!(CSS.contains("prefers-reduced-motion"));
         assert!(CSS.contains("[data-scroll-card]"));
     }
+
+    #[test]
+    fn esc_html_ozel_karakterleri_kacar() {
+        assert_eq!(
+            esc("<a href='x'>&\"</a>"),
+            "&lt;a href=&#39;x&#39;&gt;&amp;&quot;&lt;/a&gt;"
+        );
+        assert_eq!(esc("düz metin"), "düz metin");
+    }
+
+    #[test]
+    fn url_q_bosluk_ve_utf8_kodlar() {
+        assert_eq!(url_q("kahve tarifi"), "kahve%20tarifi");
+        assert_eq!(url_q("ş"), "%C5%9F");
+        assert_eq!(url_q("a/b?c"), "a%2Fb%3Fc");
+    }
+
+    #[test]
+    fn active_section_basliklari_esler() {
+        assert_eq!(active_section("Lara Asistan"), "asistan");
+        assert_eq!(active_section("Video #3"), "viral");
+        assert_eq!(active_section("Senaryo Atölyesi"), "senaryo");
+        assert_eq!(active_section("Bilinmeyen"), "projects");
+    }
 }

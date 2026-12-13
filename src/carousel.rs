@@ -703,4 +703,31 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn clamp_ve_sayac_yardimcilari() {
+        assert_eq!(clamp_words("a b c d", 2), "a b");
+        assert_eq!(clamp_chars("  abcdef  ", 3), "abc");
+        assert_eq!(dots(1, 3), "<i></i><i class='on'></i><i></i>");
+        assert_eq!(page_no(0, 7), "01 / 07");
+    }
+
+    #[test]
+    fn split_stat_rakam_ve_etiket_ayirir() {
+        assert_eq!(
+            split_stat("87% — daha az iade"),
+            ("87%".into(), "daha az iade".into())
+        );
+        assert_eq!(split_stat("3x daha hizli"), ("3x".into(), "daha hizli".into()));
+        assert_eq!(
+            split_stat("sadece metin"),
+            (String::new(), "sadece metin".into())
+        );
+    }
+
+    #[test]
+    fn find_template_bilinmeyen_kimlikte_ilkine_duser() {
+        assert_eq!(find_template("editorial").id, "editorial");
+        assert_eq!(find_template("yok-boyle-bir-sablon").id, TEMPLATES[0].id);
+    }
 }
