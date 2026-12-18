@@ -1,3 +1,5 @@
+mod viral;
+mod agent_review;
 mod ads;
 mod ads_ui;
 mod carousel;
@@ -8,6 +10,7 @@ mod saved;
 mod embed;
 mod llm;
 mod mcp;
+mod zernio;
 mod publish;
 mod render;
 mod tools_ui;
@@ -57,6 +60,21 @@ async fn main() {
         eprintln!("saved_items tablosu olusturulamadi: {e}");
     }
 
+    if std::env::args().nth(1).as_deref() == Some("import-saved") {
+        let Some(root) = std::env::args_os().nth(2) else {
+            eprintln!("lara import-saved <lara-saved klasörü>");
+            std::process::exit(2);
+        };
+        match viral::import_saved(&pool, std::path::Path::new(&root)).await {
+            Ok(n) => println!("Eklenen video: {n}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         render::ensure_dirs();
         mcp::run(pool).await;
@@ -98,6 +116,8 @@ async fn main() {
         .route("/asistan", get(asistan_page))
         .route("/asistan/send", post(asistan_send))
         .route("/asistan/clear", post(asistan_clear))
+        .route("/zernio", get(zernio::page))
+        .route("/zernio/publish", post(zernio::publish))
         .route("/ayarlar", get(ayarlar_page))
         .route("/ayarlar", post(ayarlar_save))
         .route("/ayarlar/account", post(ayarlar_add_account))
@@ -659,7 +679,7 @@ async fn delete_project(State(st): State<AppState>, Path(id): Path<i64>) -> Resp
 }
 
 // ---------- Viral Arşiv & Derin Arama ----------
-const VIDEO_COLS: &str = "id, platform, url, title, author, views, likes, author_avg_views, hook, format, niche, language, difficulty, sells_product, analysis_json, fetched_at";
+const VIDEO_COLS: &str = "id, platform, url, title, author, views, likes, author_avg_views, hook, format, niche, language, difficulty, sells_product, analysis_json, COALESCE(transcript, '') AS transcript, fetched_at";
 
 #[derive(sqlx::FromRow)]
 struct Video {
@@ -678,6 +698,7 @@ struct Video {
     difficulty: String,
     sells_product: i64,
     analysis_json: String,
+    transcript: String,
     fetched_at: String,
 }
 
@@ -1142,10 +1163,11 @@ async fn kaydet(State(st): State<AppState>, Form(f): Form<KaydetForm>) -> Respon
         .unwrap_or_else(|| "/koleksiyon".to_string());
     let note = f.note.as_deref().unwrap_or("").trim().to_string();
 
+    let sep = if back.contains('?') { '&' } else { '?' };
     if let Some(rid) = f.ref_id
         && saved::exists_for(&st.pool, &kind, rid).await
     {
-        return Redirect::to(&format!("{back}?msg=Zaten koleksiyonda.")).into_response();
+        return Redirect::to(&format!("{back}{sep}msg=Zaten%20koleksiyonda.")).into_response();
     }
 
     // Viral için zengin özet payload'u oluştur.
@@ -1195,10 +1217,10 @@ async fn kaydet(State(st): State<AppState>, Form(f): Form<KaydetForm>) -> Respon
     };
 
     match saved::save(&st.pool, &kind, f.ref_id, &payload, &note).await {
-        Ok(_) => Redirect::to(&format!("{back}?msg=Koleksiyona%20kaydedildi.")).into_response(),
+        Ok(_) => Redirect::to(&format!("{back}{sep}msg=Koleksiyona%20kaydedildi.")).into_response(),
         Err(e) => {
             db_log("kaydet", &e);
-            Redirect::to(&format!("{back}?msg=Kaydedilemedi.")).into_response()
+            Redirect::to(&format!("{back}{sep}msg=Kaydedilemedi.")).into_response()
         }
     }
 }
@@ -1331,11 +1353,31 @@ async fn koleksiyon_delete(State(st): State<AppState>, Path(id): Path<i64>) -> R
     Redirect::to("/koleksiyon?msg=Silindi.").into_response()
 }
 
+fn video_summary(v: &Video) -> String {
+    serde_json::from_str::<serde_json::Value>(&v.analysis_json).ok()
+        .and_then(|a| a["summary"].as_str().map(String::from)).unwrap_or_default()
+}
+
+fn search_terms(text: &str) -> Vec<String> {
+    text.replace('İ', "i").to_lowercase().replace('â', "a")
+        .split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
 async fn search_scored(
     pool: &SqlitePool,
     query: &str,
     videos: Vec<Video>,
 ) -> Vec<(Video, Option<f32>)> {
+    let terms = search_terms(query);
+    let videos: Vec<_> = videos.into_iter().filter(|v| {
+        let words = search_terms(&format!("{} {} {} {} {} {} {}", v.title, v.hook, v.author,
+            v.niche, v.format, video_summary(v), v.transcript));
+        !terms.is_empty() && terms.iter().all(|t| words.iter().any(|w| w == t || (t.chars().count() >= 4 && w.starts_with(t))))
+    }).collect();
+    rank_videos(pool, query, videos).await
+}
+
+async fn rank_videos(pool: &SqlitePool, query: &str, videos: Vec<Video>) -> Vec<(Video, Option<f32>)> {
     ensure_embeddings(pool, &videos).await;
     let qv = embed::embed(query);
     let mut res = Vec::new();
@@ -1400,6 +1442,8 @@ fn video_to_json(v: &Video, score: Option<f32>, outlier_x: Option<f64>) -> serde
         "language": v.language,
         "difficulty": v.difficulty,
         "sells_product": v.sells_product == 1,
+        "summary": video_summary(v),
+        "transcript": v.transcript,
         "score": score
     })
 }
@@ -1412,13 +1456,9 @@ pub async fn search_videos_filtered(
     min_outlier: Option<f64>,
     sells_product: bool,
     limit: i64,
-) -> Vec<serde_json::Value> {
+) -> Result<Vec<serde_json::Value>, String> {
     let videos = fetch_filtered_videos(pool, platform, None, min_views, "all", sells_product)
-        .await
-        .unwrap_or_else(|e| {
-            db_log("filtreli arama", &e);
-            Vec::new()
-        });
+        .await.map_err(|e| e.to_string())?;
     let (author_avgs, global_avg) = build_outlier_map(&videos);
     let take_n = limit.max(1) as usize;
     let pairs: Vec<(Video, Option<f32>)> = if query.trim().is_empty() {
@@ -1426,7 +1466,7 @@ pub async fn search_videos_filtered(
     } else {
         search_scored(pool, query, videos).await
     };
-    pairs
+    Ok(pairs
         .into_iter()
         .filter_map(|(v, sc)| {
             let ox = video_outlier(&v, &author_avgs, global_avg);
@@ -1438,7 +1478,7 @@ pub async fn search_videos_filtered(
             Some(video_to_json(&v, sc, ox))
         })
         .take(take_n)
-        .collect()
+        .collect())
 }
 
 async fn find_variation_videos(
@@ -1464,7 +1504,7 @@ async fn find_variation_videos(
         .into_iter()
         .filter(|v| Some(v.id) != video_id)
         .collect();
-    search_scored(pool, &seed, filtered)
+    rank_videos(pool, &seed, filtered)
         .await
         .into_iter()
         .take(limit.max(1) as usize)
@@ -1715,10 +1755,22 @@ pub async fn analyze_video_by_id(pool: &SqlitePool, id: i64) -> Result<String, S
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Video bulunamadi".to_string())?;
 
-    let system = "Sen viral kisa video analistisin. ONEMLI: Videoyu GORMEZ ve DINLEMEZSIN; elindeki tek veri baslik, hook, format, nis ve metriklerdir. Zaman damgali sahne kirilimi URETEMEZSIN; yalnizca bu sinirli bilgiden yola cikan TAHMINI bir kurgu onerisi yazabilirsin. JSON'da \"tahmini\": true alanini MUTLAKA koy ve beats zaman damgalarinin tahmini oldugunu asla unutma. Sadece gecerli JSON nesnesi don, baska metin yazma: {\"hook\":\"...\",\"format\":\"...\",\"niche\":\"...\",\"language\":\"tr\",\"difficulty\":\"kolay|orta|zor\",\"sells_product\":false,\"tahmini\":true,\"beats\":[{\"time\":\"0:00 (tahmini)\",\"label\":\"Hook\",\"detail\":\"...\"},{\"time\":\"0:03 (tahmini)\",\"label\":\"Sorun / Gerilim\",\"detail\":\"...\"},{\"time\":\"0:08 (tahmini)\",\"label\":\"Yeniden Kanca\",\"detail\":\"...\"},{\"time\":\"0:14 (tahmini)\",\"label\":\"Kanit / Sonuc\",\"detail\":\"...\"}],\"summary\":\"...\"}. Turkce yaz.";
+    let transcript = v.transcript.trim();
+    let has_transcript = !transcript.is_empty();
+    let system = if has_transcript {
+        "Sen viral kisa video analistisin. Elinde videonun transkripti, basligi, hook, format, nis ve metrikleri var (goruntuyu izlemedin). Transkriptteki akisa dayanarak sahne kirilimini (beats) ve viral analizini cikar; zaman damgalari yaklasiktir. Sadece gecerli JSON nesnesi don, baska metin yazma: {\"hook\":\"...\",\"format\":\"...\",\"niche\":\"...\",\"language\":\"tr\",\"difficulty\":\"kolay|orta|zor\",\"sells_product\":false,\"tahmini\":false,\"beats\":[{\"time\":\"0:00\",\"label\":\"Hook\",\"detail\":\"...\"},{\"time\":\"0:03\",\"label\":\"Sorun / Gerilim\",\"detail\":\"...\"},{\"time\":\"0:08\",\"label\":\"Yeniden Kanca\",\"detail\":\"...\"},{\"time\":\"0:14\",\"label\":\"Kanit / Sonuc\",\"detail\":\"...\"}],\"summary\":\"...\"}. Turkce yaz."
+    } else {
+        "Sen viral kisa video analistisin. ONEMLI: Videoyu GORMEZ ve DINLEMEZSIN; elindeki tek veri baslik, hook, format, nis ve metriklerdir. Zaman damgali sahne kirilimi URETEMEZSIN; yalnizca bu sinirli bilgiden yola cikan TAHMINI bir kurgu onerisi yazabilirsin. JSON'da \"tahmini\": true alanini MUTLAKA koy ve beats zaman damgalarinin tahmini oldugunu asla unutma. Sadece gecerli JSON nesnesi don, baska metin yazma: {\"hook\":\"...\",\"format\":\"...\",\"niche\":\"...\",\"language\":\"tr\",\"difficulty\":\"kolay|orta|zor\",\"sells_product\":false,\"tahmini\":true,\"beats\":[{\"time\":\"0:00 (tahmini)\",\"label\":\"Hook\",\"detail\":\"...\"},{\"time\":\"0:03 (tahmini)\",\"label\":\"Sorun / Gerilim\",\"detail\":\"...\"},{\"time\":\"0:08 (tahmini)\",\"label\":\"Yeniden Kanca\",\"detail\":\"...\"},{\"time\":\"0:14 (tahmini)\",\"label\":\"Kanit / Sonuc\",\"detail\":\"...\"}],\"summary\":\"...\"}. Turkce yaz."
+    };
+    let transcript_block = if has_transcript {
+        let clipped: String = transcript.chars().take(3000).collect();
+        format!("Transkript:\n{clipped}")
+    } else {
+        "Transkript/video icerigi: YOK (model videoyu izlemedi; tum cikarim tahmimidir)".to_string()
+    };
     let user = format!(
-        "Platform: {}\nURL: {}\nBaslik: {}\nYazar: {}\nMevcut Hook: {}\nMevcut Format: {}\nMevcut Nis: {}\nIzlenme: {:?} Begeni: {:?}\nTranskript/video icerigi: YOK (model videoyu izlemedi; tum cikarim tahmimidir)",
-        v.platform, v.url, v.title, v.author, v.hook, v.format, v.niche, v.views, v.likes
+        "Platform: {}\nURL: {}\nBaslik: {}\nYazar: {}\nMevcut Hook: {}\nMevcut Format: {}\nMevcut Nis: {}\nIzlenme: {:?} Begeni: {:?}\n{}",
+        v.platform, v.url, v.title, v.author, v.hook, v.format, v.niche, v.views, v.likes, transcript_block
     );
     let llm = llm::Llm::resolve(pool).await?;
     let raw = llm.complete(system, &user, 900).await?;
@@ -1941,7 +1993,7 @@ async fn senaryo_page(State(st): State<AppState>, Query(q): Query<SenaryoQuery>)
         "lara-main.jpg",
         "Baş Senarist · AI Hikâye & Hook",
         "Marka hafızana ve viral yapılara göre çekime hazır senaryo",
-        "Kanıtlanmış hook kalıplarıyla ilk 3 saniyede kaydırmayı durdur, sonra Viral Skor ile A/B testi yap.",
+        "Taslağı kaydet ve bir ajandan gerekçeli değerlendirme al.",
         "Projelerimi kontrol et ve en uygun viral ornekten 30 saniyelik senaryo yaz.",
     );
 
@@ -2040,14 +2092,12 @@ async fn senaryo_detail(
                     .map(|item| {
                         let lbl = item.get("label").and_then(|x| x.as_str()).unwrap_or("Hook");
                         let hk = item.get("hook").and_then(|x| x.as_str()).unwrap_or("");
-                        let lift = item.get("predicted_lift").and_then(|x| x.as_str()).unwrap_or("");
                         format!(
                             r#"<div class="beat-row" style="justify-content:space-between;align-items:center;flex-wrap:wrap">
-<div><span class="tag">{lbl}</span> <span class="tag done">{lift}</span><br><strong>{hk}</strong></div>
+<div><span class="tag">{lbl}</span><br><strong>{hk}</strong></div>
 <a class="btn btn-ghost" href="/kurgu?script_id={id}&hook={enc}">Bu Hook ile Kurguya Gonder &rarr;</a>
 </div>"#,
                             lbl = ui::esc(lbl),
-                            lift = ui::esc(lift),
                             hk = ui::esc(hk),
                             id = s.id,
                             enc = urlencode(hk)
@@ -2060,18 +2110,20 @@ async fn senaryo_detail(
 
         format!(
             r#"<div class="card">
-<h2>Viral Skor &amp; A/B Hook Testi</h2>
+<h2>Editoryal değerlendirme</h2>
 <div class="stats-grid">
 <div class="stat"><strong>{ov}/100</strong><span>Genel Skor</span></div>
 <div class="stat"><strong>{hs}/100</strong><span>Hook</span></div>
 <div class="stat"><strong>{ps}/100</strong><span>Akis</span></div>
-<div class="stat"><strong>{cs}/100</strong><span>CTA</span></div>
+<div class="stat"><strong>{cs}/100</strong><span>Kapanış</span></div>
 </div>
-<p>{verdict}</p>
+<p>{reviewer}</p><blockquote>{evidence}</blockquote><p>{verdict}</p>
 <ul>{fixes}</ul>
-<h3>3 Alternatif A/B Hook</h3>
+<h3>Alternatif girişler</h3>
 {hooks_html}
 </div>"#,
+            reviewer = ui::esc(v["reviewer"].as_str().unwrap_or("Eski değerlendirme")),
+            evidence = ui::esc(v["evidence"].as_str().unwrap_or("")),
             verdict = ui::esc(verdict)
         )
     } else {
@@ -2083,7 +2135,7 @@ async fn senaryo_detail(
 <div class="card"><pre class="script-body">{body}</pre></div>
 {score_block}
 <div class="row">
-<form class="inline" method="post" action="/senaryo/{id}/score"><button class="btn" type="submit">Viral Skor &amp; 3 A/B Hook Test Et</button></form>
+<form class="inline" method="post" action="/senaryo/{id}/score"><button class="btn" type="submit">Ajan değerlendirme paketini aç</button></form>
 <a class="btn btn-ghost" href="/senaryo/{id}/teleprompter">Teleprompter'i Ac &rarr;</a>
 <a class="btn btn-ghost" href="/kurgu?script_id={id}">Kurgu Stüdyosu'nda kullan &rarr;</a>
 <form class="inline" method="post" action="/senaryo/{id}/delete" onsubmit="return confirm('Senaryoyu silmek istedigine emin misin?')"><button class="btn btn-ghost danger">Sil</button></form>
@@ -2099,86 +2151,15 @@ async fn senaryo_detail(
 }
 
 async fn senaryo_score(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
-    match score_script_draft(&st.pool, Some(id), None, "").await {
-        Ok(_) => Redirect::to(&format!("/senaryo/{id}?msg=Viral%20skor%20ve%20A%2FB%20hooklar%20hazir")).into_response(),
+    match agent_review::review(&st.pool, Some(id), None, "", None).await {
+        Ok(packet) => Html(ui::page("Ajan değerlendirmesi", &format!(
+            r#"<a href="/senaryo/{id}">Senaryoya dön</a><h1>Ajan değerlendirmesi</h1>
+<p>Lara MCP bağlantısı olan ajana şu isteği ver.</p>
+<blockquote>Önce search_viral ile konuyu araştır. score_script aracını script_id={id} ile çağır. Metni değerlendir ve review_template alanını doldur. Aynı aracı aynı kimlikle ve review alanında değerlendirmenle tekrar çağır. Yayınlama.</blockquote>
+<pre class="script-body">{}</pre>"#, ui::esc(&packet)
+        ))).into_response(),
         Err(e) => Redirect::to(&format!("/senaryo/{id}?msg={}", urlencode(&e))).into_response(),
     }
-}
-
-pub async fn score_script_draft(
-    pool: &SqlitePool,
-    script_id: Option<i64>,
-    project_id: Option<i64>,
-    draft_override: &str,
-) -> Result<String, String> {
-    let (body, pid_opt) = if let Some(sid) = script_id {
-        let row = sqlx::query_as::<_, (i64, String)>(
-            "SELECT project_id, body FROM scripts WHERE id = ?",
-        )
-        .bind(sid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Senaryo bulunamadi".to_string())?;
-        (row.1, Some(row.0))
-    } else if !draft_override.trim().is_empty() {
-        (draft_override.trim().to_string(), project_id)
-    } else {
-        return Err("script_id veya draft_text gerekli".into());
-    };
-
-    let proj_ctx = if let Some(pid) = pid_opt {
-        sqlx::query_as::<_, (String, String, String, String)>(
-            "SELECT name, niche, brand_style, memory_notes FROM projects WHERE id = ?",
-        )
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .unwrap_or_else(|e| {
-            db_log("skor proje baglami", &e);
-            None
-        })
-        .map(|(n, ni, st, mem)| format!("Proje: {n} | Nis: {ni} | Stil: {st} | Hafiza: {mem}"))
-        .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    let top_hooks = sqlx::query_as::<_, (String, String, Option<i64>)>(
-        "SELECT hook, format, views FROM videos WHERE hook != '' ORDER BY COALESCE(views,0) DESC LIMIT 10",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_else(|e| {
-        db_log("top hooklar", &e);
-        Vec::new()
-    })
-    .into_iter()
-    .map(|(h, f, v)| format!("- [{f} | {:?} izlenme] {h}", v))
-    .collect::<Vec<_>>()
-    .join("\n");
-
-    let system = "Sen viral kisa video performans analistisin. Verilen senaryoyu cekim oncesi 0-100 arasi puanla ve 3 farkli A/B hook alternatifi uret. Sadece gecerli JSON don, baska metin yazma: {\"overall_score\":85,\"hook_score\":80,\"pacing_score\":88,\"cta_score\":84,\"verdict\":\"...\",\"fixes\":[\"...\"],\"ab_hooks\":[{\"label\":\"A — Merak\",\"hook\":\"...\",\"predicted_lift\":\"+%20\"},{\"label\":\"B — Hata/Karsit\",\"hook\":\"...\",\"predicted_lift\":\"+%25\"},{\"label\":\"C — Kanit/Sayi\",\"hook\":\"...\",\"predicted_lift\":\"+%15\"}]}. Turkce yaz.";
-    let user = format!("{proj_ctx}\n\nSenaryo:\n{body}\n\nArsivdeki Basarili Ornekler:\n{top_hooks}");
-    let llm = llm::Llm::resolve(pool).await?;
-    let raw = llm.complete(system, &user, 1000).await?;
-
-    let parsed: serde_json::Value = raw
-        .find('{')
-        .zip(raw.rfind('}'))
-        .and_then(|(s, e)| serde_json::from_str(&raw[s..=e]).ok())
-        .unwrap_or_else(|| serde_json::json!({ "verdict": raw }));
-    let json_str = serde_json::to_string_pretty(&parsed).unwrap_or(raw);
-
-    if let Some(sid) = script_id {
-        sqlx::query("UPDATE scripts SET score_json = ? WHERE id = ?")
-            .bind(&json_str)
-            .bind(sid)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(json_str)
 }
 
 async fn senaryo_delete(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
@@ -2420,23 +2401,12 @@ async fn asistan_page(State(st): State<AppState>, Query(q): Query<AsistanQuery>)
             .collect::<Vec<_>>()
             .join("")
     };
-    let key_miss = std::env::var("ANTHROPIC_API_KEY")
-        .map(|k| k.trim().is_empty())
-        .unwrap_or(true)
-        && sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'anthropic_api_key'",
-        )
-        .fetch_optional(&st.pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|v| v.trim().is_empty())
-        .unwrap_or(true);
-    let warn = if key_miss {
-        r#"<div class="msg">Anthropic API anahtari yok. <a href="/ayarlar" class="video-link">Ayarlar</a> sayfasindan ekleyebilirsin.</div>"#
-            .into()
-    } else {
-        String::new()
+    let warn = match llm::Llm::resolve(&st.pool).await {
+        Ok(_) => String::new(),
+        Err(msg) => format!(
+            r#"<div class="msg">{} <a href="/ayarlar" class="video-link">Ayarlar</a></div>"#,
+            ui::esc(&msg)
+        ),
     };
     let quick_prompts = [
         ("Yeniden cekilecek videolar bul", "Bu hafta yeniden cekebilecegim en iyi 5 viral videoyu arsivden bul."),
@@ -2491,6 +2461,30 @@ async fn asistan_page(State(st): State<AppState>, Query(q): Query<AsistanQuery>)
     Html(ui::page("Lara Asistan", &body)).into_response()
 }
 
+fn b64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let b0 = c[0] as usize;
+        let b1 = c.get(1).copied().unwrap_or(0) as usize;
+        let b2 = c.get(2).copied().unwrap_or(0) as usize;
+        out.push(T[b0 >> 2] as char);
+        out.push(T[((b0 & 3) << 4) | (b1 >> 4)] as char);
+        out.push(if c.len() > 1 { T[((b1 & 15) << 2) | (b2 >> 6)] as char } else { '=' });
+        out.push(if c.len() > 2 { T[b2 & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn image_media_type(fname: &str) -> &'static str {
+    match fname.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/png",
+    }
+}
+
 async fn asistan_send(State(st): State<AppState>, mut fields: Multipart) -> Response {
     let mut text = String::new();
     let mut attachment: Option<String> = None;
@@ -2536,8 +2530,8 @@ async fn asistan_send(State(st): State<AppState>, mut fields: Multipart) -> Resp
         .bind(&attachment)
         .execute(&st.pool)
         .await;
-    let hist = sqlx::query_as::<_, (String, String)>(
-        "SELECT role, content FROM (SELECT id, role, content FROM messages WHERE content <> '' ORDER BY id DESC LIMIT 20) ORDER BY id ASC",
+    let hist = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT role, content, attachment FROM (SELECT id, role, content, attachment FROM messages WHERE content <> '' ORDER BY id DESC LIMIT 20) ORDER BY id ASC",
     )
     .fetch_all(&st.pool)
     .await
@@ -2545,10 +2539,25 @@ async fn asistan_send(State(st): State<AppState>, mut fields: Multipart) -> Resp
         db_log("asistan gecmisi", &e);
         Vec::new()
     });
-    let history = hist
-        .into_iter()
-        .map(|(r, c)| serde_json::json!({"role": r, "content": c}))
-        .collect();
+    let mut history = Vec::with_capacity(hist.len());
+    for (r, c, att) in hist {
+        let mut attached_img = None;
+        if r == "user"
+            && let Some(fname) = att.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..")
+            && let Ok(bytes) = tokio::fs::read(render::uploads_dir().join(fname)).await
+        {
+            attached_img = Some((image_media_type(fname), b64_encode(&bytes)));
+        }
+        let content_val = match attached_img {
+            Some((mime, data)) => serde_json::json!([
+                {"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}},
+                {"type": "text", "text": c}
+            ]),
+            None => serde_json::json!(c),
+        };
+        history.push(serde_json::json!({"role": r, "content": content_val}));
+    }
     let sys = "Sen Lara'sin: TikTok/Reels video asistani. Araclari kullanarak viral arsivde arama yap, projeleri incele ve senaryo yaz. Turkce, net ve yardimci ol.";
     let answer = match llm::Llm::resolve(&st.pool).await {
         Ok(client) => match client
@@ -2732,6 +2741,7 @@ async fn ayarlar_page(State(st): State<AppState>, Query(q): Query<AyarlarQuery>)
     let oai_db = get_db_setting(&st.pool, "openai_api_key").await;
     let tt_key = get_db_setting(&st.pool, "tiktok_client_key").await;
     let tt_sec = get_db_setting(&st.pool, "tiktok_client_secret").await;
+    let callback_base = ui::esc(&resolve_base_url(&st.pool).await);
     let ig_id = get_db_setting(&st.pool, "meta_app_id").await;
     let ig_sec = get_db_setting(&st.pool, "meta_app_secret").await;
     let pub_url = get_db_setting(&st.pool, "public_base_url").await;
@@ -2843,10 +2853,13 @@ async fn ayarlar_page(State(st): State<AppState>, Query(q): Query<AyarlarQuery>)
 <div class="row"><button class="btn" type="submit">Kaydet</button></div></form>
 
 <div class="card">
-<h2>Sosyal Hesap Bagla</h2>
+<p><a class="btn" href="/zernio">Zernio · Hesaplar ve son gönderiler</a></p>
+<h2 id="meta">Sosyal hesap bağla</h2>
+<p><a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener">Meta uygulamaları</a> üzerinden App ID ve Secret alıp yukarıda kaydet. Facebook girişinde yalnızca hedef Instagram profesyonel hesabına bağlı sayfayı seç.</p>
+<p>Facebook Login dönüş adresi <code>{callback_base}/oauth/instagram/callback</code></p>
 <div class="row" style="margin-top:6px">
 <a class="btn" href="/oauth/tiktok/start">TikTok ile Baglan (OAuth)</a>
-<a class="btn btn-ghost" href="/oauth/instagram/start">Instagram ile Baglan (OAuth)</a>
+<a class="btn btn-ghost" href="/oauth/instagram/start">Facebook ile Instagram’a bağlan (OAuth)</a>
 </div>
 <form method="post" action="/ayarlar/account" style="margin-top:16px">
 <h3>Manuel Hesap / Gelistirici Tokeni Ekle</h3>
@@ -3041,6 +3054,9 @@ async fn oauth_instagram_start(State(st): State<AppState>) -> Response {
     let Some(app_id) = db::get_setting(&st.pool, "META_APP_ID", "meta_app_id").await else {
         return Redirect::to("/ayarlar?msg=Once%20Meta%20App%20ID%20kaydedin").into_response();
     };
+    if app_id.trim().is_empty() || db::get_setting(&st.pool, "META_APP_SECRET", "meta_app_secret").await.is_none_or(|s| s.trim().is_empty()) {
+        return Redirect::to("/ayarlar?msg=Meta%20App%20ID%20ve%20Secret%20kaydedin").into_response();
+    }
     let state = match store_oauth_state(&st.pool, "oauth_state_instagram").await {
         Ok(s) => s,
         Err(e) => return Redirect::to(&format!("/ayarlar?msg={}", urlencode(&format!("OAuth state kaydedilemedi: {e}")))).into_response(),
@@ -4405,6 +4421,9 @@ mod tests {
         let vars = find_video_variations(&pool, Some(1), "", 5).await;
         assert_eq!(vars.len(), 2);
         assert_eq!(vars[0]["id"], 2);
+        let hits = search_videos_filtered(&pool, "KAHVE", "", None, None, false, 5).await.unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(search_videos_filtered(&pool, "yok", "", None, None, false, 5).await.unwrap().is_empty());
     }
 
     #[test]
@@ -4457,7 +4476,13 @@ mod tests {
         .await
         .expect("tools/list yanit donmeli");
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
+        assert!(tools.iter().any(|t| t["name"] == "zernio_summary"));
+        let missing = mcp::handle_request(&pool, &serde_json::json!({
+            "jsonrpc":"2.0","id":4,"method":"tools/call",
+            "params":{"name":"get_project","arguments":{"id":-1}}
+        })).await.unwrap();
+        assert_eq!(missing["result"]["isError"], true);
         assert!(tools.iter().all(|t| t.get("inputSchema").is_some()));
 
         let help = mcp::handle_request(
@@ -4471,6 +4496,7 @@ mod tests {
         )
         .await
         .expect("get_help yanit donmeli");
+        assert_eq!(help["result"]["isError"], false);
         let help_txt = help["result"]["content"][0]["text"].as_str().unwrap();
         assert!(help_txt.contains("score_script"));
         assert!(help_txt.contains("clip_long_video"));

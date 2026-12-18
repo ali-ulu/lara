@@ -155,30 +155,27 @@ pub async fn carousel_create(State(st): State<AppState>, Form(input): Form<Creat
         return Redirect::to("/carousel?msg=Konu alanı boş olamaz.").into_response();
     }
 
-    let mut note: Option<String> = None;
     let mut content = if input.mode == "sample" {
         carousel::sample_content(tpl.name)
     } else {
-        match llm::Llm::resolve(&st.pool).await {
-            Ok(llm) => {
-                let (sys, usr) = carousel::generation_prompt(&topic, &tpl_id, "");
-                match llm.complete(&sys, &usr, 3000).await {
-                    Ok(raw) => match carousel::parse_llm_content(&raw) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            note = Some(format!("AI yanıtı ayrıştırılamadı ({e}); örnek içerikle devam edildi."));
-                            carousel::sample_content(tpl.name)
-                        }
-                    },
-                    Err(e) => {
-                        note = Some(format!("AI çağrısı başarısız ({e}); örnek içerikle devam edildi."));
-                        carousel::sample_content(tpl.name)
-                    }
-                }
+        let fail = |m: &str| Redirect::to(&format!("/carousel?msg={}", urlencode(m))).into_response();
+        let llm = match llm::Llm::resolve(&st.pool).await {
+            Ok(l) => l,
+            Err(_) => {
+                return fail("AI sağlayıcısı hazır değil. Ayarları kontrol et ya da 'Örnek İçerikle Oluştur' seç.");
             }
-            Err(e) => {
-                note = Some(format!("{e} Örnek içerikle devam edildi."));
-                carousel::sample_content(tpl.name)
+        };
+        let (sys, usr) = carousel::generation_prompt(&topic, &tpl_id, "");
+        let raw = match llm.complete(&sys, &usr, 3000).await {
+            Ok(r) => r,
+            Err(_) => {
+                return fail("AI içerik üretemedi. Tekrar dene ya da 'Örnek İçerikle Oluştur' seç.");
+            }
+        };
+        match carousel::parse_llm_content(&raw) {
+            Ok(c) => c,
+            Err(_) => {
+                return fail("AI yanıtı okunamadı. Tekrar dene ya da 'Örnek İçerikle Oluştur' seç.");
             }
         }
     };
@@ -195,7 +192,7 @@ pub async fn carousel_create(State(st): State<AppState>, Form(input): Form<Creat
 
     match carousel::save_carousel(&st.pool, None, &content.title, &tpl_id, &content).await {
         Ok(id) => {
-            let m = note.unwrap_or_else(|| format!("'{topic}' için carousel oluşturuldu."));
+            let m = format!("'{topic}' için carousel oluşturuldu.");
             Redirect::to(&format!("/carousel/{id}?msg={}", urlencode(&m))).into_response()
         }
         Err(e) => {
@@ -273,6 +270,7 @@ pub async fn carousel_detail(
 <div><h2 style="margin:0">{title}</h2><span class="tag">{tpl}</span> <span class="muted">{n} slayt · {date}</span></div>
 <div class="row">
 <form method="post" action="/carousel/{id}/render"><button class="btn" type="submit">PNG Üret</button></form>
+<form method="post" action="/kaydet" style="display:inline"><input type="hidden" name="kind" value="carousel"><input type="hidden" name="ref_id" value="{id}"><input type="hidden" name="back" value="/carousel/{id}"><button class="btn btn-glass" type="submit">Koleksiyona Kaydet</button></form>
 <a class="btn btn-glass" href="/carousel/{id}/download">ZIP İndir</a>
 <a class="btn btn-glass" href="/carousel">← Galeri</a>
 </div></div>

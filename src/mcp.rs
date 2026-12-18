@@ -66,9 +66,13 @@ pub async fn handle_request(pool: &SqlitePool, req: &Value) -> Option<Value> {
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let out = crate::llm::execute_tool(pool, name, &args).await;
+            let (text, is_error) = match crate::llm::execute_tool(pool, name, &args).await {
+                Ok(s) => (s, false),
+                Err(e) => (e, true),
+            };
             Ok(json!({
-                "content": [{ "type": "text", "text": out }]
+                "content": [{ "type": "text", "text": text }],
+                "isError": is_error
             }))
         }
         _ => Err((-32601, "Method not found")),

@@ -504,12 +504,12 @@ pub async fn instagram_exchange_code(
         ])
         .send()
         .await
-        .map_err(|e| format!("Meta OAuth hatasi: {e}"))?;
-    let tok_body: Value = tok_resp.json().await.map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Meta OAuth hatasi: {}", e.without_url()))?;
+    let tok_body: Value = tok_resp.json().await.map_err(|e| e.without_url().to_string())?;
     let token = tok_body
         .get("access_token")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("Meta access_token alinamadi: {tok_body}"))?
+        .ok_or_else(|| "Meta access_token alinamadi".to_string())?
         .to_string();
 
     let pages: Value = c
@@ -520,11 +520,14 @@ pub async fn instagram_exchange_code(
         ])
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.without_url().to_string())?
         .json()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
 
+    if pages["data"].as_array().is_some_and(|rows| rows.iter().filter(|r| r["instagram_business_account"]["id"].is_string()).count() > 1) {
+        return Err("Birden fazla hesap bulundu. Facebook girişinde tek sayfa seçin.".into());
+    }
     let (ig_id, username) = pages
         .get("data")
         .and_then(|d| d.as_array())
@@ -542,15 +545,16 @@ pub async fn instagram_exchange_code(
                 })
             })
         })
-        .ok_or_else(|| format!("Bagli Instagram Business/Creator hesabi bulunamadi: {pages}"))?;
+        .ok_or_else(|| "Bagli Instagram Business/Creator hesabi bulunamadi".to_string())?;
 
-    // Kisa omurlu token'i 60 gunluk uzun omurlu token ile degistir (ig_exchange_token).
+    // Kisa omurlu token'i 60 gunluk uzun omurlu token ile degistir (fb_exchange_token).
     let ll = c
         .get("https://graph.facebook.com/v21.0/oauth/access_token")
         .query(&[
-            ("grant_type", "ig_exchange_token"),
+            ("grant_type", "fb_exchange_token"),
             ("client_secret", app_secret),
-            ("access_token", token.as_str()),
+            ("fb_exchange_token", token.as_str()),
+            ("client_id", app_id),
         ])
         .send()
         .await;
@@ -565,11 +569,11 @@ pub async fn instagram_exchange_code(
                 return Ok((ig_id, username, long_token.to_string(), expires_in));
             }
             // Uzun token reddedildiyse kisa token ile devam et (expires_at 1 saat)
-            eprintln!("ig_exchange_token basarisiz, kisa token kullaniliyor: {body}");
+            eprintln!("fb_exchange_token basarisiz, kisa token kullaniliyor");
             Ok((ig_id, username, token, 3600))
         }
         Err(e) => {
-            eprintln!("ig_exchange_token istegi hatasi, kisa token kullaniliyor: {e}");
+            eprintln!("fb_exchange_token istegi hatasi, kisa token kullaniliyor: {}", e.without_url()  );
             Ok((ig_id, username, token, 3600))
         }
     }
